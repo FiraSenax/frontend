@@ -212,7 +212,7 @@ try {
     { native: true, wa: true, ha: true },
     "Password not cleared after rejection",
   );
-  assert.equal(await primary.evaluate((button) => button.disabled), true);
+  assert.equal(await primary.evaluate((button) => button.disabled), false);
   await password.fill("local-test-value");
   await primary.click();
   await finish("confirmed", ["homeassistant", "homeassistant"]);
@@ -221,6 +221,17 @@ try {
   await password.waitFor();
   await secondary.click();
   await finish("AbortError", []);
+
+  await open(["homeassistant"]);
+  await password.waitFor();
+  assert.deepEqual(await page.evaluate(() => window.result.starts), []);
+  await primary.click();
+  await dialog
+    .locator("ha-alert")
+    .filter({ hasText: labels.wrong_password })
+    .waitFor();
+  await secondary.click();
+  await finish("AbortError", ["homeassistant"]);
 
   await open([]);
   assert.equal(await primary.count(), 0);
@@ -242,7 +253,7 @@ try {
   assert.equal(clientData.challenge, challenge);
   assert.deepEqual(errors, []);
   console.log(
-    `Chromium ${browser.version()} — step-up dialog passed: password fallback and retry, cancel, no method, virtual passkey`,
+    `Chromium ${browser.version()} — step-up dialog passed: password fallback and retry, empty password rejection, cancel, no method, virtual passkey`,
   );
 } finally {
   await browser.close();

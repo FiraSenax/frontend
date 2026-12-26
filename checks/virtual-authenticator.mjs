@@ -57,15 +57,18 @@ try {
     const request = JSON.parse(line);
     if (
       request.method === "profile_add" ||
+      request.method === "profile_cancel_add" ||
       request.method === "profile_remove"
     ) {
-      const { addFromProfile, removeFromProfile } =
+      const { addFromProfile, cancelAddFromProfile, removeFromProfile } =
         await import("./profile-page.mjs");
       try {
         if (request.method === "profile_add") {
           const { connectProfile } = await import("./profile-connection.mjs");
           profile = await connectProfile(page, request.options);
           await addFromProfile(page, { password: request.options.password });
+        } else if (request.method === "profile_cancel_add") {
+          await cancelAddFromProfile(page);
         } else {
           await removeFromProfile(page);
         }

@@ -108,31 +108,41 @@ async function idle(page, card) {
   assert.equal(await card.locator('ha-alert[alert-type="error"]').count(), 0);
 }
 
-export async function addFromProfile(page, { password }) {
-  await mountProfile(page);
-  const card = page.locator("ha-passkeys-card");
-  await card.getByText(passkeys.empty_state).waitFor();
+async function startRegistration(page, card, name) {
   await card
     .locator(".card-actions ha-button")
     .filter({ hasText: passkeys.add })
     .click();
-  await enterName(page, "Laptop");
-  const dialog = page.locator("dialog-step-up");
-  await dialog.locator('ha-input input[type="password"]').fill(password);
-  await dialog.locator(primary).filter({ hasText: stepUp.verify }).click();
-  await dialog.waitFor({ state: "detached" });
+  await enterName(page, name);
+}
 
+async function continueRegistration(page, completed) {
   // A slow Core response can consume the initial activation. Use the same
   // extra user gesture as an interactive browser in that case.
   const resume = page
     .locator("dialog-box")
     .getByText(passkeys.continue_registration);
-  const laptop = row(card, "Laptop");
-  await resume.or(laptop).first().waitFor();
+  await resume.or(completed).first().waitFor();
   if (await resume.isVisible()) {
     await page.locator("dialog-box").locator(primary).click();
   }
-  await laptop.waitFor();
+  await completed.waitFor();
+}
+
+export async function addFromProfile(page, { password }) {
+  await mountProfile(page);
+  const card = page.locator("ha-passkeys-card");
+  await card.getByText(passkeys.empty_state).waitFor();
+  await startRegistration(page, card, "Laptop");
+  const dialog = page.locator("dialog-step-up");
+  const input = dialog.locator('ha-input input[type="password"]');
+  await input.waitFor();
+  if (password) await input.fill(password);
+  assert.equal(await input.inputValue(), password);
+  await dialog.locator(primary).filter({ hasText: stepUp.verify }).click();
+  await dialog.waitFor({ state: "detached" });
+  const laptop = row(card, "Laptop");
+  await continueRegistration(page, laptop);
   await idle(page, card);
   assert.match(await laptop.textContent(), /noch nie verwendet/);
   await laptop
@@ -154,6 +164,45 @@ export async function addFromProfile(page, { password }) {
   return { name: "Office", neverUsed: true };
 }
 
+async function confirmWithPasskey(page) {
+  const dialog = page.locator("dialog-step-up");
+  await dialog.locator(primary).filter({ hasText: stepUp.use_passkey }).click();
+  await dialog.waitFor({ state: "detached" });
+}
+
+export async function cancelAddFromProfile(page) {
+  assert.equal(page.url(), origin);
+  const card = page.locator("ha-passkeys-card");
+  const office = row(card, "Office");
+  assert.match(await office.textContent(), /noch nie verwendet/);
+  await startRegistration(page, card, "Second");
+  if (process.env.PASSKEY_PREVIEWS === "1") {
+    await page.locator("dialog-step-up").locator(primary).waitFor();
+    await page.screenshot({
+      path: fileURLToPath(new URL("../docs/confirmation.png", import.meta.url)),
+      animations: "disabled",
+    });
+  }
+  // Only dismiss the second creation prompt. The step-up still uses Chromium's
+  // virtual authenticator and Core verifies its assertion.
+  await page.evaluate(() => {
+    navigator.credentials.create = async () => {
+      delete navigator.credentials.create;
+      document.body.dataset.creationCanceled = "true";
+      throw new DOMException("Canceled", "NotAllowedError");
+    };
+  });
+  await confirmWithPasskey(page);
+  await continueRegistration(
+    page,
+    page.locator("body[data-creation-canceled]"),
+  );
+  await idle(page, card);
+  await office.filter({ hasText: /zuletzt verwendet/ }).waitFor();
+  assert.doesNotMatch(await office.textContent(), /noch nie verwendet/);
+  assert.equal(await card.locator("ha-settings-row").count(), 1);
+}
+
 export async function removeFromProfile(page) {
   assert.equal(page.url(), origin);
   const card = page.locator("ha-passkeys-card");
@@ -164,16 +213,7 @@ export async function removeFromProfile(page) {
   const box = page.locator("dialog-box");
   await box.getByText(passkeys.confirm_delete_title).waitFor();
   await box.locator(primary).click();
-  const dialog = page.locator("dialog-step-up");
-  if (process.env.PASSKEY_PREVIEWS === "1") {
-    await dialog.locator(primary).waitFor();
-    await page.screenshot({
-      path: fileURLToPath(new URL("../docs/confirmation.png", import.meta.url)),
-      animations: "disabled",
-    });
-  }
-  await dialog.locator(primary).filter({ hasText: stepUp.use_passkey }).click();
-  await dialog.waitFor({ state: "detached" });
+  await confirmWithPasskey(page);
   await card.getByText(passkeys.empty_state).waitFor();
   await idle(page, card);
   assert.equal(await card.locator("ha-settings-row").count(), 0);

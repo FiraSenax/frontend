@@ -168,20 +168,25 @@ async def test_passkey_in_chromium(
 
 
 @pytest.mark.usefixtures("socket_enabled")
+@pytest.mark.parametrize(
+    "password",
+    [pytest.param("local-test-password", id="password"), pytest.param("", id="empty")],
+)
 async def test_profile_in_chromium(
     hass: HomeAssistant,
     aiohttp_client: ClientSessionGenerator,
     webauthn_account: tuple[WebAuthnProvider, User],
     chromium: BrowserCall,
     freezer: FrozenDateTimeFactory,
+    password: str,
 ) -> None:
-    """Manage a passkey through the profile and confirm each change with Core."""
+    """Keep passkey usage in sync even if a second enrollment is canceled."""
     provider, user = webauthn_account
     assert await async_setup_component(hass, "auth", {})
     assert await async_setup_component(hass, "websocket_api", {})
     client = await aiohttp_client(hass.http.app)
     passwords = async_get_provider(hass)
-    username, password = "alice", "local-test-password"
+    username = "alice"
     await passwords.async_add_auth(username, password)
     credentials = await passwords.async_get_or_create_credentials(
         {"username": username}
@@ -209,6 +214,19 @@ async def test_profile_in_chromium(
     [key] = provider.async_list_credentials(user)
     assert key.name == "Office"
     assert key.last_used_at is None
+
+    freezer.tick(STEP_UP_VALIDITY)
+    assert not hass.auth.async_has_step_up(session.id)
+    canceled = await chromium("profile_cancel_add", {})
+    events = canceled["events"]
+    assert [prefix + "register", "step_up_required"] in events
+    assert ["webauthn", "ok"] in events
+    assert [prefix + "register", "ok"] in events
+    assert prefix + "register_verify" not in [method for method, _ in events]
+    [used] = provider.async_list_credentials(user)
+    assert used.credential_id == key.credential_id
+    assert used.last_used_at is not None
+    assert used.last_used_at >= key.created_at
 
     freezer.tick(STEP_UP_VALIDITY)
     assert not hass.auth.async_has_step_up(session.id)

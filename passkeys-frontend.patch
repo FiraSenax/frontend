@@ -56,15 +56,14 @@ index 0000000..d96df17
 +) => callWS<null>({ type: "auth/step_up", handler, data });
 diff --git a/src/dialogs/step-up/dialog-step-up.ts b/src/dialogs/step-up/dialog-step-up.ts
 new file mode 100644
-index 0000000..e704446
+index 0000000..a37a9f5
 --- /dev/null
 +++ b/src/dialogs/step-up/dialog-step-up.ts
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,235 @@
 +import { css, html, LitElement, nothing } from "lit";
 +import { customElement, query, state } from "lit/decorators";
 +import { keyed } from "lit/directives/keyed";
 +import { consumeLocalize } from "../../common/decorators/consume-context-entry";
-+import type { HASSDomCurrentTargetEvent } from "../../common/dom/fire_event";
 +import type {
 +  LocalizeFunc,
 +  LocalizeKeys,
@@ -91,7 +90,6 @@ index 0000000..e704446
 +  @state() @consumeLocalize() private _localize!: LocalizeFunc;
 +  @query("ha-input") private _input?: HaInput;
 +  @state() private _usePassword = false;
-+  @state() private _hasPassword = false;
 +  @state() private _passwordAttempt = 0;
 +  @state() private _loading = false;
 +  @state() private _error?: LocalizeKeys;
@@ -148,7 +146,6 @@ index 0000000..e704446
 +                      .disabled=${this._loading}
 +                      @input=${this._passwordChanged}
 +                      @keydown=${this._handleKeyDown}
-+                      required
 +                    ></ha-input>`
 +                  )}`
 +                : this._localize("ui.dialogs.step_up.passkey_intro", {
@@ -180,7 +177,7 @@ index 0000000..e704446
 +              ? html`<ha-button
 +                  slot="primaryAction"
 +                  ?autofocus=${!passwordMode}
-+                  .disabled=${this._loading || (passwordMode && !this._hasPassword)}
++                  .disabled=${this._loading}
 +                  .loading=${this._loading}
 +                  @click=${this._verify}
 +                >
@@ -201,7 +198,6 @@ index 0000000..e704446
 +    if (this._loading) return;
 +    this._usePassword = !this._usePassword;
 +    this._error = undefined;
-+    this._hasPassword = false;
 +    if (this._passwordMode) await this._focusPassword();
 +  }
 +
@@ -214,8 +210,7 @@ index 0000000..e704446
 +    if (!this._controller.signal.aborted && input.isConnected) input.focus();
 +  }
 +
-+  private _passwordChanged(ev: HASSDomCurrentTargetEvent<HaInput>): void {
-+    this._hasPassword = Boolean(ev.currentTarget.value);
++  private _passwordChanged(): void {
 +    this._error = undefined;
 +  }
 +
@@ -235,8 +230,11 @@ index 0000000..e704446
 +    this._error = undefined;
 +    try {
 +      if (passwordMode) {
-+        const value = this._input?.value;
-+        if (!password || !value) return;
++        const input = this._input;
++        if (!password || !input) return;
++        // An untouched field has no value yet. Core decides whether an empty
++        // password is valid for this account.
++        const value = input.value ?? "";
 +        await startPasswordStepUp(callWS, password);
 +        if (signal.aborted) return;
 +        await stepUp(callWS, password, { password: value });
@@ -269,7 +267,6 @@ index 0000000..e704446
 +      }
 +    } finally {
 +      if (this._input) this._input.value = "";
-+      this._hasPassword = false;
 +      this._loading = false;
 +      if (passwordMode && this._error && !signal.aborted) {
 +        // A delayed change event on blur can restore the old password.
@@ -363,7 +360,7 @@ index 0000000..caf8c38
 +  return action();
 +};
 diff --git a/src/panels/profile/ha-passkeys-card.ts b/src/panels/profile/ha-passkeys-card.ts
-index 328a753..21c4c32 100644
+index 328a753..fd6ad7d 100644
 --- a/src/panels/profile/ha-passkeys-card.ts
 +++ b/src/panels/profile/ha-passkeys-card.ts
 @@ -19,11 +19,13 @@ import {
@@ -506,7 +503,7 @@ index 328a753..21c4c32 100644
          this._providerEnabled = false;
          return;
        }
-@@ -163,121 +189,153 @@ class HaPasskeysCard extends LitElement {
+@@ -163,121 +189,159 @@ class HaPasskeysCard extends LitElement {
      }
    }
  
@@ -531,11 +528,8 @@ index 328a753..21c4c32 100644
 -        confirmText: this.hass.localize("ui.common.save"),
 -      });
 -      if (name === null) {
-+      await run();
-+    } catch (err) {
-+      if (!this.isConnected || isWebAuthnAborted(err)) {
-         return;
-       }
+-        return;
+-      }
 -      const options = await startWebAuthnRegistration(this.hass);
 -      const credential = await createWebAuthnCredential(options);
 -      await verifyWebAuthnRegistration(
@@ -546,8 +540,11 @@ index 328a753..21c4c32 100644
 -      fireEvent(this, "hass-refresh-current-user");
 -    } catch (err: any) {
 -      if (isWebAuthnAborted(err)) {
--        return;
--      }
++      await run();
++    } catch (err) {
++      if (!this.isConnected || isWebAuthnAborted(err)) {
+         return;
+       }
 -      if (err.code === "invalid_origin") {
 +      if (hasErrorCode(err, "invalid_origin")) {
          this._error = this.hass.localize(
@@ -643,9 +640,6 @@ index 328a753..21c4c32 100644
 +    if (!isWebAuthnUsable()) {
        return;
      }
--
--    try {
--      await deleteWebAuthnCredential(this.hass, credential.credential_id);
 +    await this._runAction("add", async () => {
 +      const name = await this._promptName();
 +      if (!name) {
@@ -657,21 +651,34 @@ index 328a753..21c4c32 100644
 +      if (!this.isConnected) {
 +        return;
 +      }
-+      // Step-up or a slow connection can consume the original user gesture.
-+      if (
-+        !navigator.userActivation?.isActive &&
-+        !(await showConfirmationDialog(this, {
-+          title: this.hass.localize(
-+            "ui.panel.profile.passkeys.continue_registration"
-+          ),
-+          confirmText: this.hass.localize("ui.common.continue"),
-+        }))
-+      ) {
-+        return;
++      try {
++        // Step-up or a slow connection can consume the original user gesture.
++        if (!navigator.userActivation?.isActive) {
++          const confirmed = await showConfirmationDialog(this, {
++            title: this.hass.localize(
++              "ui.panel.profile.passkeys.continue_registration"
++            ),
++            confirmText: this.hass.localize("ui.common.continue"),
++          });
++          if (!confirmed || !this.isConnected) {
++            return;
++          }
++        }
++        const credential = await createWebAuthnCredential(options);
++        await verifyWebAuthnRegistration(this.hass, credential, name);
++        fireEvent(this, "hass-refresh-current-user");
++      } finally {
++        // Step-up can update an existing passkey's last use even if creation is canceled.
++        if (this.isConnected) {
++          await this._fetchCredentials();
++        }
 +      }
-+      const credential = await createWebAuthnCredential(options);
-+      await verifyWebAuthnRegistration(this.hass, credential, name);
-       fireEvent(this, "hass-refresh-current-user");
++    });
++  }
+ 
+-    try {
+-      await deleteWebAuthnCredential(this.hass, credential.credential_id);
+-      fireEvent(this, "hass-refresh-current-user");
 -      fireEvent(this, "hass-refresh-tokens");
 -    } catch (err: any) {
 -      await showAlertDialog(this, {
@@ -681,7 +688,19 @@ index 328a753..21c4c32 100644
 -      return;
 -    }
 -    await this._fetchCredentials();
-+      await this._fetchCredentials();
++  private async _renameCredential(ev: CredentialButtonEvent): Promise<void> {
++    const credential = ev.currentTarget.credential;
++    await this._runAction("rename", async () => {
++      const name = await this._promptName(credential.name);
++      if (!name || name === credential.name) {
++        return;
++      }
++      await renameWebAuthnCredential(this.hass, credential.credential_id, name);
++      this._credentials = this._credentials?.map((item) =>
++        item.credential_id === credential.credential_id
++          ? { ...item, name }
++          : item
++      );
 +    });
    }
  
@@ -697,22 +716,6 @@ index 328a753..21c4c32 100644
 -      default:
 -        return err.message;
 -    }
-+  private async _renameCredential(ev: CredentialButtonEvent): Promise<void> {
-+    const credential = ev.currentTarget.credential;
-+    await this._runAction("rename", async () => {
-+      const name = await this._promptName(credential.name);
-+      if (!name || name === credential.name) {
-+        return;
-+      }
-+      await renameWebAuthnCredential(this.hass, credential.credential_id, name);
-+      this._credentials = this._credentials?.map((item) =>
-+        item.credential_id === credential.credential_id
-+          ? { ...item, name }
-+          : item
-+      );
-+    });
-+  }
-+
 +  private async _deleteCredential(ev: CredentialButtonEvent): Promise<void> {
 +    const credential = ev.currentTarget.credential;
 +    await this._runAction("delete", async () => {
@@ -831,10 +834,10 @@ index 49241e1..35f2366 100644
    if (!credential) {
 diff --git a/test/dialogs/step-up/step-up.test.ts b/test/dialogs/step-up/step-up.test.ts
 new file mode 100644
-index 0000000..5388665
+index 0000000..40e2d3a
 --- /dev/null
 +++ b/test/dialogs/step-up/step-up.test.ts
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,317 @@
 +import { ContextProvider } from "@lit/context";
 +import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 +import { internationalizationContext } from "../../../src/data/context";
@@ -1018,24 +1021,70 @@ index 0000000..5388665
 +    expect(action).toHaveBeenCalledTimes(2);
 +  });
 +
++  it("submits an untouched empty password only after explicit confirmation", async () => {
++    status(password).mockResolvedValueOnce({});
++    const result = run();
++    await waitForDialog();
++    expect(callWS).toHaveBeenCalledOnce();
++    expect(primary()).toHaveProperty("disabled", false);
++    primary().click();
++    primary().click();
++    await expect(result).resolves.toBe("done");
++    expect(callWS).toHaveBeenCalledTimes(3);
++    expect(callWS).toHaveBeenLastCalledWith({
++      type: "auth/step_up",
++      handler: password,
++      data: { password: "" },
++    });
++    expect(action).toHaveBeenCalledTimes(2);
++  });
++
++  it.each(["", "  pass word  "])(
++    "sends the exact password on Enter (%#)",
++    async (value) => {
++      status(password).mockResolvedValueOnce({});
++      const result = run();
++      await waitForDialog();
++      enterPassword(value);
++      await expect(result).resolves.toBe("done");
++      expect(callWS).toHaveBeenLastCalledWith({
++        type: "auth/step_up",
++        handler: password,
++        data: { password: value },
++      });
++    }
++  );
++
++  it("does not send an empty password when the control is missing", async () => {
++    status(password);
++    const result = run();
++    await waitForDialog();
++    input().remove();
++    primary().click();
++    await dialog.updateComplete;
++    expect(callWS).toHaveBeenCalledOnce();
++    dialog.closeDialog();
++    await expect(result).rejects.toMatchObject({ name: "AbortError" });
++    expect(action).toHaveBeenCalledOnce();
++  });
++
 +  it.each([
-+    ["invalid_step_up", "wrong_password"],
-+    ["too_many_attempts", "too_many_attempts"],
-+    ["step_up_unavailable", "unavailable"],
-+    ["invalid_provider", "unavailable"],
-+    ["unknown", "failed"],
++    ["invalid_step_up", "wrong_password", ""],
++    ["invalid_step_up", "wrong_password", "incorrect"],
++    ["too_many_attempts", "too_many_attempts", "incorrect"],
++    ["step_up_unavailable", "unavailable", "incorrect"],
++    ["invalid_provider", "unavailable", "incorrect"],
++    ["unknown", "failed", "incorrect"],
 +  ])(
-+    "clears the password and keeps the dialog open on %s",
-+    async (code, key) => {
++    "clears the password and keeps the dialog open on %s (%#)",
++    async (code, key, value) => {
 +      status(password)
 +        .mockResolvedValueOnce({})
 +        .mockRejectedValueOnce({ code });
 +      const result = run();
 +      await waitForDialog();
-+      enterPassword("");
-+      expect(callWS).toHaveBeenCalledOnce();
 +      const previous = input();
-+      enterPassword("incorrect");
++      enterPassword(value);
 +      await vi.waitFor(() =>
 +        expect(
 +          dialog.shadowRoot!.querySelector("ha-alert")?.textContent
@@ -1107,7 +1156,7 @@ index 0000000..5388665
 +  });
 +});
 diff --git a/test/panels/profile/ha-passkeys-card.test.ts b/test/panels/profile/ha-passkeys-card.test.ts
-index 060bad3..96ebd69 100644
+index 060bad3..72c64f3 100644
 --- a/test/panels/profile/ha-passkeys-card.test.ts
 +++ b/test/panels/profile/ha-passkeys-card.test.ts
 @@ -1,9 +1,11 @@
@@ -1202,7 +1251,7 @@ index 060bad3..96ebd69 100644
      await card.updateComplete;
  
      expect(showPromptDialog).toHaveBeenCalledOnce();
-@@ -101,45 +129,213 @@ describe("passkey management", () => {
+@@ -101,45 +129,247 @@ describe("passkey management", () => {
    });
  
    it("registers once using Core's options and refreshes the current user", async () => {
@@ -1236,19 +1285,49 @@ index 060bad3..96ebd69 100644
 +    });
 +  });
 +
-+  it("waits for a fresh gesture when step-up consumed activation", async () => {
-+    await mountCard();
++  it("refreshes passkey usage if the user declines to continue after step-up", async () => {
++    await mountCard(null);
 +    vi.stubGlobal("navigator", { userActivation: { isActive: false } });
 +    vi.mocked(showConfirmationDialog).mockResolvedValue(false);
++    callWS.mockResolvedValueOnce(options).mockResolvedValueOnce([credential]);
 +    addButton().click();
 +
 +    await vi.waitFor(() =>
-+      expect(showConfirmationDialog).toHaveBeenCalledOnce()
++      expect(card.shadowRoot!.textContent).toContain(
++        "ui.panel.profile.passkeys.created_last_used"
++      )
 +    );
-+    expect(callWS).toHaveBeenCalledExactlyOnceWith({
-+      type: "config/auth_provider/webauthn/register",
-+    });
++    expect(showConfirmationDialog).toHaveBeenCalledOnce();
++    expect(callWS.mock.calls).toEqual([
++      [{ type: "config/auth_provider/webauthn/register" }],
++      [{ type: "config/auth_provider/webauthn/list" }],
++    ]);
 +    expect(createWebAuthnCredential).not.toHaveBeenCalled();
++    expect(showAlertDialog).not.toHaveBeenCalled();
++  });
++
++  it("refreshes the existing passkey after the browser cancels creation", async () => {
++    await mountCard(null);
++    vi.stubGlobal("navigator", { userActivation: { isActive: true } });
++    callWS.mockResolvedValueOnce(options).mockResolvedValueOnce([credential]);
++    vi.mocked(createWebAuthnCredential).mockRejectedValueOnce(
++      new DOMException("Canceled", "NotAllowedError")
++    );
++    const refresh = vi.fn();
++    card.addEventListener("hass-refresh-current-user", refresh);
++    addButton().click();
++
++    await vi.waitFor(() =>
++      expect(card.shadowRoot!.textContent).toContain(
++        "ui.panel.profile.passkeys.created_last_used"
++      )
++    );
++    expect(callWS.mock.calls).toEqual([
++      [{ type: "config/auth_provider/webauthn/register" }],
++      [{ type: "config/auth_provider/webauthn/list" }],
++    ]);
++    expect(createWebAuthnCredential).toHaveBeenCalledOnce();
++    expect(refresh).not.toHaveBeenCalled();
 +    expect(showAlertDialog).not.toHaveBeenCalled();
 +  });
 +
@@ -1294,7 +1373,11 @@ index 060bad3..96ebd69 100644
 +    await vi.waitFor(() => expect(showAlertDialog).toHaveBeenCalledOnce());
 +    expect(withStepUp).toHaveBeenCalledOnce();
 +    expect(createWebAuthnCredential).toHaveBeenCalledOnce();
-+    expect(callWS).toHaveBeenCalledTimes(2);
++    expect(callWS.mock.calls.map(([message]) => message.type)).toEqual([
++      "config/auth_provider/webauthn/register",
++      "config/auth_provider/webauthn/register_verify",
++      "config/auth_provider/webauthn/list",
++    ]);
 +  });
 +
 +  it.each(["  ", "🔑".repeat(65)])(
