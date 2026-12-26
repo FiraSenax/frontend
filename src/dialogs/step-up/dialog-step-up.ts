@@ -2,7 +2,6 @@ import { css, html, LitElement, nothing } from "lit";
 import { customElement, query, state } from "lit/decorators";
 import { keyed } from "lit/directives/keyed";
 import { consumeLocalize } from "../../common/decorators/consume-context-entry";
-import type { HASSDomCurrentTargetEvent } from "../../common/dom/fire_event";
 import type {
   LocalizeFunc,
   LocalizeKeys,
@@ -29,7 +28,6 @@ export class DialogStepUp extends DialogMixin<StepUpDialogParams>(LitElement) {
   @state() @consumeLocalize() private _localize!: LocalizeFunc;
   @query("ha-input") private _input?: HaInput;
   @state() private _usePassword = false;
-  @state() private _hasPassword = false;
   @state() private _passwordAttempt = 0;
   @state() private _loading = false;
   @state() private _error?: LocalizeKeys;
@@ -86,7 +84,6 @@ export class DialogStepUp extends DialogMixin<StepUpDialogParams>(LitElement) {
                       .disabled=${this._loading}
                       @input=${this._passwordChanged}
                       @keydown=${this._handleKeyDown}
-                      required
                     ></ha-input>`
                   )}`
                 : this._localize("ui.dialogs.step_up.passkey_intro", {
@@ -118,7 +115,7 @@ export class DialogStepUp extends DialogMixin<StepUpDialogParams>(LitElement) {
               ? html`<ha-button
                   slot="primaryAction"
                   ?autofocus=${!passwordMode}
-                  .disabled=${this._loading || (passwordMode && !this._hasPassword)}
+                  .disabled=${this._loading}
                   .loading=${this._loading}
                   @click=${this._verify}
                 >
@@ -139,7 +136,6 @@ export class DialogStepUp extends DialogMixin<StepUpDialogParams>(LitElement) {
     if (this._loading) return;
     this._usePassword = !this._usePassword;
     this._error = undefined;
-    this._hasPassword = false;
     if (this._passwordMode) await this._focusPassword();
   }
 
@@ -152,8 +148,7 @@ export class DialogStepUp extends DialogMixin<StepUpDialogParams>(LitElement) {
     if (!this._controller.signal.aborted && input.isConnected) input.focus();
   }
 
-  private _passwordChanged(ev: HASSDomCurrentTargetEvent<HaInput>): void {
-    this._hasPassword = Boolean(ev.currentTarget.value);
+  private _passwordChanged(): void {
     this._error = undefined;
   }
 
@@ -173,8 +168,11 @@ export class DialogStepUp extends DialogMixin<StepUpDialogParams>(LitElement) {
     this._error = undefined;
     try {
       if (passwordMode) {
-        const value = this._input?.value;
-        if (!password || !value) return;
+        const input = this._input;
+        if (!password || !input) return;
+        // An untouched field has no value yet. Core decides whether an empty
+        // password is valid for this account.
+        const value = input.value ?? "";
         await startPasswordStepUp(callWS, password);
         if (signal.aborted) return;
         await stepUp(callWS, password, { password: value });
@@ -207,7 +205,6 @@ export class DialogStepUp extends DialogMixin<StepUpDialogParams>(LitElement) {
       }
     } finally {
       if (this._input) this._input.value = "";
-      this._hasPassword = false;
       this._loading = false;
       if (passwordMode && this._error && !signal.aborted) {
         // A delayed change event on blur can restore the old password.

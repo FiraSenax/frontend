@@ -181,24 +181,70 @@ describe("step-up confirmation", () => {
     expect(action).toHaveBeenCalledTimes(2);
   });
 
+  it("submits an untouched empty password only after explicit confirmation", async () => {
+    status(password).mockResolvedValueOnce({});
+    const result = run();
+    await waitForDialog();
+    expect(callWS).toHaveBeenCalledOnce();
+    expect(primary()).toHaveProperty("disabled", false);
+    primary().click();
+    primary().click();
+    await expect(result).resolves.toBe("done");
+    expect(callWS).toHaveBeenCalledTimes(3);
+    expect(callWS).toHaveBeenLastCalledWith({
+      type: "auth/step_up",
+      handler: password,
+      data: { password: "" },
+    });
+    expect(action).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["", "  pass word  "])(
+    "sends the exact password on Enter (%#)",
+    async (value) => {
+      status(password).mockResolvedValueOnce({});
+      const result = run();
+      await waitForDialog();
+      enterPassword(value);
+      await expect(result).resolves.toBe("done");
+      expect(callWS).toHaveBeenLastCalledWith({
+        type: "auth/step_up",
+        handler: password,
+        data: { password: value },
+      });
+    }
+  );
+
+  it("does not send an empty password when the control is missing", async () => {
+    status(password);
+    const result = run();
+    await waitForDialog();
+    input().remove();
+    primary().click();
+    await dialog.updateComplete;
+    expect(callWS).toHaveBeenCalledOnce();
+    dialog.closeDialog();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(action).toHaveBeenCalledOnce();
+  });
+
   it.each([
-    ["invalid_step_up", "wrong_password"],
-    ["too_many_attempts", "too_many_attempts"],
-    ["step_up_unavailable", "unavailable"],
-    ["invalid_provider", "unavailable"],
-    ["unknown", "failed"],
+    ["invalid_step_up", "wrong_password", ""],
+    ["invalid_step_up", "wrong_password", "incorrect"],
+    ["too_many_attempts", "too_many_attempts", "incorrect"],
+    ["step_up_unavailable", "unavailable", "incorrect"],
+    ["invalid_provider", "unavailable", "incorrect"],
+    ["unknown", "failed", "incorrect"],
   ])(
-    "clears the password and keeps the dialog open on %s",
-    async (code, key) => {
+    "clears the password and keeps the dialog open on %s (%#)",
+    async (code, key, value) => {
       status(password)
         .mockResolvedValueOnce({})
         .mockRejectedValueOnce({ code });
       const result = run();
       await waitForDialog();
-      enterPassword("");
-      expect(callWS).toHaveBeenCalledOnce();
       const previous = input();
-      enterPassword("incorrect");
+      enterPassword(value);
       await vi.waitFor(() =>
         expect(
           dialog.shadowRoot!.querySelector("ha-alert")?.textContent

@@ -272,22 +272,28 @@ class HaPasskeysCard extends LitElement {
       if (!this.isConnected) {
         return;
       }
-      // Step-up or a slow connection can consume the original user gesture.
-      if (
-        !navigator.userActivation?.isActive &&
-        !(await showConfirmationDialog(this, {
-          title: this.hass.localize(
-            "ui.panel.profile.passkeys.continue_registration"
-          ),
-          confirmText: this.hass.localize("ui.common.continue"),
-        }))
-      ) {
-        return;
+      try {
+        // Step-up or a slow connection can consume the original user gesture.
+        if (!navigator.userActivation?.isActive) {
+          const confirmed = await showConfirmationDialog(this, {
+            title: this.hass.localize(
+              "ui.panel.profile.passkeys.continue_registration"
+            ),
+            confirmText: this.hass.localize("ui.common.continue"),
+          });
+          if (!confirmed || !this.isConnected) {
+            return;
+          }
+        }
+        const credential = await createWebAuthnCredential(options);
+        await verifyWebAuthnRegistration(this.hass, credential, name);
+        fireEvent(this, "hass-refresh-current-user");
+      } finally {
+        // Step-up can update an existing passkey's last use even if creation is canceled.
+        if (this.isConnected) {
+          await this._fetchCredentials();
+        }
       }
-      const credential = await createWebAuthnCredential(options);
-      await verifyWebAuthnRegistration(this.hass, credential, name);
-      fireEvent(this, "hass-refresh-current-user");
-      await this._fetchCredentials();
     });
   }
 

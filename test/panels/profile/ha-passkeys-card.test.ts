@@ -156,19 +156,49 @@ describe("passkey management", () => {
     });
   });
 
-  it("waits for a fresh gesture when step-up consumed activation", async () => {
-    await mountCard();
+  it("refreshes passkey usage if the user declines to continue after step-up", async () => {
+    await mountCard(null);
     vi.stubGlobal("navigator", { userActivation: { isActive: false } });
     vi.mocked(showConfirmationDialog).mockResolvedValue(false);
+    callWS.mockResolvedValueOnce(options).mockResolvedValueOnce([credential]);
     addButton().click();
 
     await vi.waitFor(() =>
-      expect(showConfirmationDialog).toHaveBeenCalledOnce()
+      expect(card.shadowRoot!.textContent).toContain(
+        "ui.panel.profile.passkeys.created_last_used"
+      )
     );
-    expect(callWS).toHaveBeenCalledExactlyOnceWith({
-      type: "config/auth_provider/webauthn/register",
-    });
+    expect(showConfirmationDialog).toHaveBeenCalledOnce();
+    expect(callWS.mock.calls).toEqual([
+      [{ type: "config/auth_provider/webauthn/register" }],
+      [{ type: "config/auth_provider/webauthn/list" }],
+    ]);
     expect(createWebAuthnCredential).not.toHaveBeenCalled();
+    expect(showAlertDialog).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the existing passkey after the browser cancels creation", async () => {
+    await mountCard(null);
+    vi.stubGlobal("navigator", { userActivation: { isActive: true } });
+    callWS.mockResolvedValueOnce(options).mockResolvedValueOnce([credential]);
+    vi.mocked(createWebAuthnCredential).mockRejectedValueOnce(
+      new DOMException("Canceled", "NotAllowedError")
+    );
+    const refresh = vi.fn();
+    card.addEventListener("hass-refresh-current-user", refresh);
+    addButton().click();
+
+    await vi.waitFor(() =>
+      expect(card.shadowRoot!.textContent).toContain(
+        "ui.panel.profile.passkeys.created_last_used"
+      )
+    );
+    expect(callWS.mock.calls).toEqual([
+      [{ type: "config/auth_provider/webauthn/register" }],
+      [{ type: "config/auth_provider/webauthn/list" }],
+    ]);
+    expect(createWebAuthnCredential).toHaveBeenCalledOnce();
+    expect(refresh).not.toHaveBeenCalled();
     expect(showAlertDialog).not.toHaveBeenCalled();
   });
 
@@ -214,7 +244,11 @@ describe("passkey management", () => {
     await vi.waitFor(() => expect(showAlertDialog).toHaveBeenCalledOnce());
     expect(withStepUp).toHaveBeenCalledOnce();
     expect(createWebAuthnCredential).toHaveBeenCalledOnce();
-    expect(callWS).toHaveBeenCalledTimes(2);
+    expect(callWS.mock.calls.map(([message]) => message.type)).toEqual([
+      "config/auth_provider/webauthn/register",
+      "config/auth_provider/webauthn/register_verify",
+      "config/auth_provider/webauthn/list",
+    ]);
   });
 
   it.each(["  ", "🔑".repeat(65)])(
