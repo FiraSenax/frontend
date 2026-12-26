@@ -1,0 +1,1584 @@
+diff --git a/src/data/auth_provider_webauthn.ts b/src/data/auth_provider_webauthn.ts
+index d5d8f07..00793f6 100644
+--- a/src/data/auth_provider_webauthn.ts
++++ b/src/data/auth_provider_webauthn.ts
+@@ -6,8 +6,8 @@ export interface WebAuthnCredentialMeta {
+   name: string;
+   /** Seconds since the epoch. */
+   created_at: number;
+-  /** Seconds since the epoch. */
+-  last_used_at: number;
++  /** Seconds since the epoch, or null until the first sign-in. */
++  last_used_at: number | null;
+ }
+ 
+ export const fetchWebAuthnCredentials = (hass: HomeAssistant) =>
+diff --git a/src/data/step-up.ts b/src/data/step-up.ts
+new file mode 100644
+index 0000000..d96df17
+--- /dev/null
++++ b/src/data/step-up.ts
+@@ -0,0 +1,35 @@
++import type { HomeAssistant } from "../types";
++
++type CallWS = HomeAssistant["callWS"];
++export type StepUpHandler = [string, string | null];
++
++interface StepUpStatus {
++  expires_at: string | null;
++  handlers: StepUpHandler[];
++}
++
++export const hasErrorCode = (error: unknown, code: string): boolean =>
++  typeof error === "object" &&
++  error !== null &&
++  "code" in error &&
++  error.code === code;
++
++export const getStepUpStatus = (callWS: CallWS) =>
++  callWS<StepUpStatus>({ type: "auth/step_up/status" });
++
++export const startPasskeyStepUp = (callWS: CallWS, handler: StepUpHandler) =>
++  callWS<PublicKeyCredentialRequestOptionsJSON>({
++    type: "auth/step_up/start",
++    handler,
++  });
++
++export const startPasswordStepUp = (callWS: CallWS, handler: StepUpHandler) =>
++  callWS<Record<string, never>>({ type: "auth/step_up/start", handler });
++
++export const stepUp = (
++  callWS: CallWS,
++  handler: StepUpHandler,
++  data:
++    | { password: string }
++    | { authentication_credential: AuthenticationResponseJSON }
++) => callWS<null>({ type: "auth/step_up", handler, data });
+diff --git a/src/dialogs/step-up/dialog-step-up.ts b/src/dialogs/step-up/dialog-step-up.ts
+new file mode 100644
+index 0000000..e704446
+--- /dev/null
++++ b/src/dialogs/step-up/dialog-step-up.ts
+@@ -0,0 +1,238 @@
++import { css, html, LitElement, nothing } from "lit";
++import { customElement, query, state } from "lit/decorators";
++import { keyed } from "lit/directives/keyed";
++import { consumeLocalize } from "../../common/decorators/consume-context-entry";
++import type { HASSDomCurrentTargetEvent } from "../../common/dom/fire_event";
++import type {
++  LocalizeFunc,
++  LocalizeKeys,
++} from "../../common/translations/localize";
++import { nextRender } from "../../common/util/render-status";
++import "../../components/ha-alert";
++import "../../components/ha-button";
++import "../../components/ha-dialog";
++import "../../components/ha-dialog-footer";
++import "../../components/input/ha-input";
++import type { HaInput } from "../../components/input/ha-input";
++import {
++  hasErrorCode,
++  startPasskeyStepUp,
++  startPasswordStepUp,
++  stepUp,
++} from "../../data/step-up";
++import { getWebAuthnCredential, isWebAuthnAborted } from "../../util/webauthn";
++import { DialogMixin } from "../dialog-mixin";
++import type { StepUpDialogParams } from "./show-dialog-step-up";
++
++@customElement("dialog-step-up")
++export class DialogStepUp extends DialogMixin<StepUpDialogParams>(LitElement) {
++  @state() @consumeLocalize() private _localize!: LocalizeFunc;
++  @query("ha-input") private _input?: HaInput;
++  @state() private _usePassword = false;
++  @state() private _hasPassword = false;
++  @state() private _passwordAttempt = 0;
++  @state() private _loading = false;
++  @state() private _error?: LocalizeKeys;
++  private _verified = false;
++  private readonly _controller = new AbortController();
++
++  public disconnectedCallback(): void {
++    this._controller.abort();
++    this.params?.resolve(this._verified);
++    super.disconnectedCallback();
++  }
++
++  public closeDialog() {
++    this._controller.abort();
++    return super.closeDialog();
++  }
++
++  private get _passwordMode(): boolean {
++    return this._usePassword || !this.params?.passkey;
++  }
++
++  protected render() {
++    if (!this.params || !this._localize) return nothing;
++    const { password, passkey } = this.params;
++    const passwordMode = this._passwordMode;
++    const canConfirm = Boolean(password || passkey);
++    return html`
++      <ha-dialog
++        open
++        width="small"
++        header-title=${this._localize("ui.dialogs.step_up.title")}
++        @wa-hide=${this._cancelPending}
++      >
++        <div class="content">
++          ${
++            this._error
++              ? html`<ha-alert role="alert" alert-type="error"
++                  >${this._localize(this._error)}</ha-alert
++                >`
++              : nothing
++          }
++          ${
++            !canConfirm
++              ? this._localize("ui.dialogs.step_up.sign_in_again")
++              : passwordMode
++                ? html` ${this._localize("ui.dialogs.step_up.password_intro")}
++                  ${keyed(
++                    this._passwordAttempt,
++                    html`<ha-input
++                      autofocus
++                      type="password"
++                      autocomplete="current-password"
++                      .label=${this._localize("ui.dialogs.step_up.password")}
++                      .disabled=${this._loading}
++                      @input=${this._passwordChanged}
++                      @keydown=${this._handleKeyDown}
++                      required
++                    ></ha-input>`
++                  )}`
++                : this._localize("ui.dialogs.step_up.passkey_intro", {
++                    domain: location.hostname,
++                  })
++          }
++          ${
++            passkey && password
++              ? html`<ha-button
++                  appearance="plain"
++                  .disabled=${this._loading}
++                  @click=${this._switchMethod}
++                >
++                  ${this._localize(passwordMode ? "ui.dialogs.step_up.switch_passkey" : "ui.dialogs.step_up.switch_password")}
++                </ha-button>`
++              : nothing
++          }
++        </div>
++        <ha-dialog-footer slot="footer">
++          <ha-button
++            slot="secondaryAction"
++            appearance="plain"
++            @click=${this.closeDialog}
++          >
++            ${this._localize(canConfirm ? "ui.common.cancel" : "ui.common.close")}
++          </ha-button>
++          ${
++            canConfirm
++              ? html`<ha-button
++                  slot="primaryAction"
++                  ?autofocus=${!passwordMode}
++                  .disabled=${this._loading || (passwordMode && !this._hasPassword)}
++                  .loading=${this._loading}
++                  @click=${this._verify}
++                >
++                  ${this._localize(passwordMode ? "ui.dialogs.step_up.verify" : "ui.dialogs.step_up.use_passkey")}
++                </ha-button>`
++              : nothing
++          }
++        </ha-dialog-footer>
++      </ha-dialog>
++    `;
++  }
++
++  private _cancelPending(): void {
++    this._controller.abort();
++  }
++
++  private async _switchMethod(): Promise<void> {
++    if (this._loading) return;
++    this._usePassword = !this._usePassword;
++    this._error = undefined;
++    this._hasPassword = false;
++    if (this._passwordMode) await this._focusPassword();
++  }
++
++  private async _focusPassword(): Promise<void> {
++    await this.updateComplete;
++    const input = this._input;
++    if (!input) return;
++    await input.updateComplete;
++    await nextRender();
++    if (!this._controller.signal.aborted && input.isConnected) input.focus();
++  }
++
++  private _passwordChanged(ev: HASSDomCurrentTargetEvent<HaInput>): void {
++    this._hasPassword = Boolean(ev.currentTarget.value);
++    this._error = undefined;
++  }
++
++  private _handleKeyDown(ev: KeyboardEvent): void {
++    if (ev.key === "Enter" && !ev.isComposing) {
++      ev.preventDefault();
++      this._verify();
++    }
++  }
++
++  private async _verify(): Promise<void> {
++    const { signal } = this._controller;
++    if (!this.params || signal.aborted || this._loading) return;
++    const { callWS, password, passkey } = this.params;
++    const passwordMode = this._passwordMode;
++    this._loading = true;
++    this._error = undefined;
++    try {
++      if (passwordMode) {
++        const value = this._input?.value;
++        if (!password || !value) return;
++        await startPasswordStepUp(callWS, password);
++        if (signal.aborted) return;
++        await stepUp(callWS, password, { password: value });
++      } else {
++        if (!passkey) return;
++        const options = await startPasskeyStepUp(callWS, passkey);
++        if (signal.aborted) return;
++        const assertion = await getWebAuthnCredential(options, signal);
++        if (signal.aborted) return;
++        await stepUp(callWS, passkey, { authentication_credential: assertion });
++      }
++      if (signal.aborted) return;
++      this._verified = true;
++      this.closeDialog();
++    } catch (err) {
++      if (signal.aborted || isWebAuthnAborted(err)) return;
++      if (hasErrorCode(err, "invalid_step_up")) {
++        this._error = passwordMode
++          ? "ui.dialogs.step_up.wrong_password"
++          : "ui.dialogs.step_up.invalid_passkey";
++      } else if (hasErrorCode(err, "too_many_attempts")) {
++        this._error = "ui.dialogs.step_up.too_many_attempts";
++      } else if (
++        hasErrorCode(err, "step_up_unavailable") ||
++        hasErrorCode(err, "invalid_provider")
++      ) {
++        this._error = "ui.dialogs.step_up.unavailable";
++      } else {
++        this._error = "ui.dialogs.step_up.failed";
++      }
++    } finally {
++      if (this._input) this._input.value = "";
++      this._hasPassword = false;
++      this._loading = false;
++      if (passwordMode && this._error && !signal.aborted) {
++        // A delayed change event on blur can restore the old password.
++        // Start each retry with a fresh control.
++        this._passwordAttempt++;
++        await this._focusPassword();
++      }
++    }
++  }
++
++  static styles = css`
++    .content {
++      display: flex;
++      flex-direction: column;
++      gap: var(--ha-space-4);
++      overflow-wrap: anywhere;
++    }
++    .content ha-button {
++      align-self: flex-start;
++    }
++  `;
++}
++
++declare global {
++  interface HTMLElementTagNameMap {
++    "dialog-step-up": DialogStepUp;
++  }
++}
+diff --git a/src/dialogs/step-up/show-dialog-step-up.ts b/src/dialogs/step-up/show-dialog-step-up.ts
+new file mode 100644
+index 0000000..caf8c38
+--- /dev/null
++++ b/src/dialogs/step-up/show-dialog-step-up.ts
+@@ -0,0 +1,58 @@
++import { fireEvent } from "../../common/dom/fire_event";
++import { WEBAUTHN_AUTH_PROVIDER } from "../../data/auth";
++import type { StepUpHandler } from "../../data/step-up";
++import { getStepUpStatus, hasErrorCode } from "../../data/step-up";
++import type { HomeAssistant } from "../../types";
++import { isWebAuthnUsable } from "../../util/webauthn";
++
++export interface StepUpDialogParams {
++  callWS: HomeAssistant["callWS"];
++  passkey?: StepUpHandler;
++  password?: StepUpHandler;
++  resolve: (verified: boolean) => void;
++}
++
++const confirmStepUp = async (
++  element: HTMLElement,
++  callWS: HomeAssistant["callWS"]
++): Promise<boolean> => {
++  const { handlers, expires_at } = await getStepUpStatus(callWS);
++  if (!element.isConnected) return false;
++  if (expires_at) return true;
++  return new Promise<boolean>((resolve, reject) => {
++    const params: StepUpDialogParams = {
++      callWS,
++      passkey: isWebAuthnUsable()
++        ? handlers.find(([type]) => type === WEBAUTHN_AUTH_PROVIDER)
++        : undefined,
++      password: handlers.find(([type]) => type === "homeassistant"),
++      resolve,
++    };
++    fireEvent(element, "show-dialog", {
++      dialogTag: "dialog-step-up",
++      dialogImport: () =>
++        import("./dialog-step-up").catch((err) => {
++          reject(err);
++          throw err;
++        }),
++      dialogParams: params,
++    });
++  });
++};
++
++// Retry only a command that Core explicitly refused before it ran.
++export const withStepUp = async <T>(
++  element: HTMLElement,
++  callWS: HomeAssistant["callWS"],
++  action: () => Promise<T>
++): Promise<T> => {
++  try {
++    return await action();
++  } catch (err) {
++    if (!hasErrorCode(err, "step_up_required")) throw err;
++  }
++  if (!(await confirmStepUp(element, callWS)) || !element.isConnected) {
++    throw new DOMException("Confirmation canceled", "AbortError");
++  }
++  return action();
++};
+diff --git a/src/panels/profile/ha-passkeys-card.ts b/src/panels/profile/ha-passkeys-card.ts
+index 328a753..21c4c32 100644
+--- a/src/panels/profile/ha-passkeys-card.ts
++++ b/src/panels/profile/ha-passkeys-card.ts
+@@ -19,11 +19,13 @@ import {
+   startWebAuthnRegistration,
+   verifyWebAuthnRegistration,
+ } from "../../data/auth_provider_webauthn";
++import { hasErrorCode } from "../../data/step-up";
+ import {
+   showAlertDialog,
+   showConfirmationDialog,
+   showPromptDialog,
+ } from "../../dialogs/generic/show-dialog-box";
++import { withStepUp } from "../../dialogs/step-up/show-dialog-step-up";
+ import { haStyle } from "../../resources/styles";
+ import type { HomeAssistant } from "../../types";
+ import {
+@@ -37,6 +39,18 @@ type CredentialButtonEvent = HASSDomCurrentTargetEvent<
+   HaIconButton & { credential: WebAuthnCredentialMeta }
+ >;
+ 
++type PasskeyAction = "add" | "rename" | "delete";
++
++const PASSKEY_ERRORS = [
++  "credential_already_registered",
++  "credential_not_found",
++  "last_login_method",
++  "invalid_auth",
++  "too_many_passkeys",
++  "step_up_required",
++  "unauthorized",
++] as const;
++
+ @customElement("ha-passkeys-card")
+ class HaPasskeysCard extends LitElement {
+   @property({ attribute: false }) public hass!: HomeAssistant;
+@@ -48,10 +62,11 @@ class HaPasskeysCard extends LitElement {
+ 
+   @state() private _error?: string;
+ 
+-  @state() private _registering = false;
++  @state() private _pending?: PasskeyAction | "load" = "load";
+ 
+-  protected firstUpdated() {
+-    this._fetchCredentials();
++  protected async firstUpdated() {
++    await this._fetchCredentials();
++    this._pending = undefined;
+   }
+ 
+   protected render() {
+@@ -61,6 +76,7 @@ class HaPasskeysCard extends LitElement {
+ 
+     const secureOrigin = isWebAuthnOriginSecure();
+     const canRegister = isWebAuthnUsable();
++    const busy = this._pending !== undefined;
+ 
+     return html`
+       <ha-card
+@@ -100,32 +116,20 @@ class HaPasskeysCard extends LitElement {
+                               { domain: credential.rp_id }
+                             )}
+                           </div>
+-                          ${this.hass.localize(
+-                            "ui.panel.profile.passkeys.created_last_used",
+-                            {
+-                              created: relativeTime(
+-                                new Date(credential.created_at * 1000),
+-                                this.hass.locale
+-                              ),
+-                              last_used: relativeTime(
+-                                new Date(credential.last_used_at * 1000),
+-                                this.hass.locale
+-                              ),
+-                            }
+-                          )}
++                          ${this._formatUsage(credential)}
+                         </div>
+                         <ha-icon-button
+                           .credential=${credential}
+                           .label=${this.hass.localize("ui.common.rename")}
+                           .path=${mdiPencil}
+-                          .disabled=${this._registering}
++                          .disabled=${busy}
+                           @click=${this._renameCredential}
+                         ></ha-icon-button>
+                         <ha-icon-button
+                           .credential=${credential}
+                           .label=${this.hass.localize("ui.common.delete")}
+                           .path=${mdiDelete}
+-                          .disabled=${this._registering}
++                          .disabled=${busy}
+                           @click=${this._deleteCredential}
+                         ></ha-icon-button>
+                       </ha-settings-row>`
+@@ -139,8 +143,8 @@ class HaPasskeysCard extends LitElement {
+         </div>
+         <div class="card-actions">
+           <ha-button
+-            .disabled=${!canRegister || this._registering}
+-            .loading=${this._registering}
++            .disabled=${!canRegister || busy}
++            .loading=${this._pending === "add"}
+             @click=${this._addCredential}
+           >
+             ${this.hass.localize("ui.panel.profile.passkeys.add")}
+@@ -150,12 +154,34 @@ class HaPasskeysCard extends LitElement {
+     `;
+   }
+ 
++  private _formatUsage(credential: WebAuthnCredentialMeta): string {
++    const created = relativeTime(
++      new Date(credential.created_at * 1000),
++      this.hass.locale
++    );
++    if (credential.last_used_at === null) {
++      return this.hass.localize(
++        "ui.panel.profile.passkeys.created_never_used",
++        {
++          created,
++        }
++      );
++    }
++    return this.hass.localize("ui.panel.profile.passkeys.created_last_used", {
++      created,
++      last_used: relativeTime(
++        new Date(credential.last_used_at * 1000),
++        this.hass.locale
++      ),
++    });
++  }
++
+   private async _fetchCredentials(): Promise<void> {
+     try {
+       this._credentials = await fetchWebAuthnCredentials(this.hass);
+       this._error = undefined;
+-    } catch (err: any) {
+-      if (err.code === "not_enabled") {
++    } catch (err) {
++      if (hasErrorCode(err, "not_enabled")) {
+         this._providerEnabled = false;
+         return;
+       }
+@@ -163,121 +189,153 @@ class HaPasskeysCard extends LitElement {
+     }
+   }
+ 
+-  private async _addCredential(): Promise<void> {
+-    if (this._registering) {
++  private async _runAction(
++    action: PasskeyAction,
++    run: () => Promise<void>
++  ): Promise<void> {
++    // Keep the lock across dialogs, step-up and refresh, including double clicks
++    // arriving before Lit updates the disabled state.
++    if (this._pending) {
+       return;
+     }
+-    this._registering = true;
++    this._pending = action;
+     this._error = undefined;
+     try {
+-      const name = await showPromptDialog(this, {
+-        title: this.hass.localize("ui.panel.profile.passkeys.name_title"),
+-        inputLabel: this.hass.localize("ui.panel.profile.passkeys.name"),
+-        confirmText: this.hass.localize("ui.common.save"),
+-      });
+-      if (name === null) {
++      await run();
++    } catch (err) {
++      if (!this.isConnected || isWebAuthnAborted(err)) {
+         return;
+       }
+-      const options = await startWebAuthnRegistration(this.hass);
+-      const credential = await createWebAuthnCredential(options);
+-      await verifyWebAuthnRegistration(
+-        this.hass,
+-        credential,
+-        name || undefined
+-      );
+-      fireEvent(this, "hass-refresh-current-user");
+-    } catch (err: any) {
+-      if (isWebAuthnAborted(err)) {
+-        return;
+-      }
+-      if (err.code === "invalid_origin") {
++      if (hasErrorCode(err, "invalid_origin")) {
+         this._error = this.hass.localize(
+           "ui.panel.profile.passkeys.invalid_origin"
+         );
+         return;
+       }
++      const code = PASSKEY_ERRORS.find((key) => hasErrorCode(err, key));
++      if (code === "credential_not_found") {
++        await this._fetchCredentials();
++      }
+       await showAlertDialog(this, {
+-        title: this.hass.localize("ui.panel.profile.passkeys.add_failed"),
+-        text: this._errorMessage(err),
++        title: this.hass.localize(`ui.panel.profile.passkeys.${action}_failed`),
++        text: code
++          ? this.hass.localize(`ui.panel.profile.passkeys.errors.${code}`)
++          : undefined,
+       });
+-      return;
+     } finally {
+-      this._registering = false;
++      this._pending = undefined;
+     }
+-    await this._fetchCredentials();
+   }
+ 
+-  private async _renameCredential(ev: CredentialButtonEvent): Promise<void> {
+-    const credential = ev.currentTarget.credential;
+-
+-    const name = await showPromptDialog(this, {
+-      title: this.hass.localize("ui.panel.profile.passkeys.rename_title"),
++  private async _promptName(currentName?: string): Promise<string | undefined> {
++    const rename = currentName !== undefined;
++    const input = await showPromptDialog(this, {
++      title: this.hass.localize(
++        rename
++          ? "ui.panel.profile.passkeys.rename_title"
++          : "ui.panel.profile.passkeys.name_title"
++      ),
+       inputLabel: this.hass.localize("ui.panel.profile.passkeys.name"),
+-      defaultValue: credential.name,
+-      confirmText: this.hass.localize("ui.common.rename"),
++      defaultValue: currentName,
++      confirmText: this.hass.localize(
++        rename ? "ui.common.rename" : "ui.common.save"
++      ),
+     });
+-
+-    if (!name || name === credential.name) {
+-      return;
++    if (input === null || !this.isConnected) {
++      return undefined;
+     }
+-
+-    try {
+-      await renameWebAuthnCredential(this.hass, credential.credential_id, name);
+-    } catch (err: any) {
++    const name = input.trim();
++    // Core counts Unicode code points, not UTF-16 code units.
++    if (!name || Array.from(name).length > 64) {
+       await showAlertDialog(this, {
+-        title: this.hass.localize("ui.panel.profile.passkeys.rename_failed"),
+-        text: this._errorMessage(err),
++        title: this.hass.localize(
++          "ui.panel.profile.passkeys.errors.invalid_name"
++        ),
+       });
+-      return;
++      return undefined;
+     }
+-    await this._fetchCredentials();
++    return name;
+   }
+ 
+-  private async _deleteCredential(ev: CredentialButtonEvent): Promise<void> {
+-    const credential = ev.currentTarget.credential;
+-
+-    if (
+-      !(await showConfirmationDialog(this, {
+-        title: this.hass.localize(
+-          "ui.panel.profile.passkeys.confirm_delete_title"
+-        ),
+-        text: this.hass.localize(
+-          "ui.panel.profile.passkeys.confirm_delete_text",
+-          { name: credential.name }
+-        ),
+-        confirmText: this.hass.localize("ui.common.delete"),
+-        destructive: true,
+-      }))
+-    ) {
++  private async _addCredential(): Promise<void> {
++    if (!isWebAuthnUsable()) {
+       return;
+     }
+-
+-    try {
+-      await deleteWebAuthnCredential(this.hass, credential.credential_id);
++    await this._runAction("add", async () => {
++      const name = await this._promptName();
++      if (!name) {
++        return;
++      }
++      const options = await withStepUp(this, this.hass.callWS, () =>
++        startWebAuthnRegistration(this.hass)
++      );
++      if (!this.isConnected) {
++        return;
++      }
++      // Step-up or a slow connection can consume the original user gesture.
++      if (
++        !navigator.userActivation?.isActive &&
++        !(await showConfirmationDialog(this, {
++          title: this.hass.localize(
++            "ui.panel.profile.passkeys.continue_registration"
++          ),
++          confirmText: this.hass.localize("ui.common.continue"),
++        }))
++      ) {
++        return;
++      }
++      const credential = await createWebAuthnCredential(options);
++      await verifyWebAuthnRegistration(this.hass, credential, name);
+       fireEvent(this, "hass-refresh-current-user");
+-      fireEvent(this, "hass-refresh-tokens");
+-    } catch (err: any) {
+-      await showAlertDialog(this, {
+-        title: this.hass.localize("ui.panel.profile.passkeys.delete_failed"),
+-        text: this._errorMessage(err),
+-      });
+-      return;
+-    }
+-    await this._fetchCredentials();
++      await this._fetchCredentials();
++    });
+   }
+ 
+-  private _errorMessage(err: { code?: string; message: string }) {
+-    switch (err.code) {
+-      case "credential_already_registered":
+-      case "credential_not_found":
+-      case "last_login_method":
+-      case "invalid_auth":
+-        return this.hass.localize(
+-          `ui.panel.profile.passkeys.errors.${err.code}`
+-        );
+-      default:
+-        return err.message;
+-    }
++  private async _renameCredential(ev: CredentialButtonEvent): Promise<void> {
++    const credential = ev.currentTarget.credential;
++    await this._runAction("rename", async () => {
++      const name = await this._promptName(credential.name);
++      if (!name || name === credential.name) {
++        return;
++      }
++      await renameWebAuthnCredential(this.hass, credential.credential_id, name);
++      this._credentials = this._credentials?.map((item) =>
++        item.credential_id === credential.credential_id
++          ? { ...item, name }
++          : item
++      );
++    });
++  }
++
++  private async _deleteCredential(ev: CredentialButtonEvent): Promise<void> {
++    const credential = ev.currentTarget.credential;
++    await this._runAction("delete", async () => {
++      if (
++        !(await showConfirmationDialog(this, {
++          title: this.hass.localize(
++            "ui.panel.profile.passkeys.confirm_delete_title"
++          ),
++          text: this.hass.localize(
++            "ui.panel.profile.passkeys.confirm_delete_text",
++            { name: credential.name }
++          ),
++          confirmText: this.hass.localize("ui.common.delete"),
++          destructive: true,
++        }))
++      ) {
++        return;
++      }
++      await withStepUp(this, this.hass.callWS, () =>
++        deleteWebAuthnCredential(this.hass, credential.credential_id)
++      );
++      // Deleting a passkey can revoke this session before the next request.
++      this._credentials = this._credentials?.filter(
++        (item) => item.credential_id !== credential.credential_id
++      );
++      fireEvent(this, "hass-refresh-current-user");
++      fireEvent(this, "hass-refresh-tokens");
++      await this._fetchCredentials();
++    });
+   }
+ 
+   static get styles(): CSSResultGroup {
+diff --git a/src/translations/en.json b/src/translations/en.json
+index 7a1621c..92cad44 100644
+--- a/src/translations/en.json
++++ b/src/translations/en.json
+@@ -2419,6 +2419,22 @@
+         "title": "Enter code",
+         "input_label": "Code"
+       },
++      "step_up": {
++        "title": "Confirm it’s you",
++        "passkey_intro": "Use a passkey for {domain} to confirm this change.",
++        "password_intro": "Enter your current Home Assistant password to confirm this change.",
++        "password": "Current password",
++        "verify": "Confirm",
++        "use_passkey": "Use a passkey",
++        "switch_password": "Use your password instead",
++        "switch_passkey": "Use a passkey instead",
++        "sign_in_again": "You can’t confirm this change here. Sign in again using a supported browser and your usual Home Assistant address.",
++        "wrong_password": "The password is incorrect. Try again.",
++        "invalid_passkey": "Couldn’t verify this passkey. Try a passkey registered to this account.",
++        "unavailable": "This method is unavailable here. Choose another method or sign in again.",
++        "too_many_attempts": "Too many attempts. Try again in a few minutes.",
++        "failed": "Couldn’t confirm your identity. Please try again."
++      },
+       "tts-try": {
+         "header": "Try text-to-speech",
+         "message": "Message",
+@@ -11483,8 +11499,10 @@
+           "description": "Passkeys let you log in with your fingerprint, face, screen lock, or a security key instead of your password.",
+           "empty_state": "You have no passkeys yet.",
+           "created_last_used": "Created {created}, last used {last_used}",
++          "created_never_used": "Created {created}, never used",
+           "registered_for": "Registered for {domain}",
+           "add": "Add passkey",
++          "continue_registration": "Continue creating your passkey",
+           "add_failed": "Failed to add the passkey.",
+           "load_failed": "Failed to load your passkeys.",
+           "requires_https": "Passkeys only work when you open Home Assistant over HTTPS.",
+@@ -11495,11 +11513,15 @@
+           "rename_title": "Rename passkey",
+           "rename_failed": "Failed to rename the passkey.",
+           "confirm_delete_title": "Delete passkey?",
+-          "confirm_delete_text": "The passkey ''{name}'' will be permanently deleted, and sessions signed in with passkeys will end. You will not be able to log in with this passkey anymore.",
++          "confirm_delete_text": "Deleting “{name}” from Home Assistant will sign out devices that used this passkey. You can no longer use it to log in.",
+           "delete_failed": "Failed to delete the passkey.",
+           "errors": {
+             "credential_already_registered": "This passkey is already registered. Choose a different passkey or security key.",
+-            "credential_not_found": "This passkey no longer exists. Reload your profile to update the list.",
++            "credential_not_found": "This passkey no longer exists.",
++            "too_many_passkeys": "You’ve reached the passkey limit. Delete a passkey before adding another.",
++            "invalid_name": "Enter a name between 1 and 64 characters.",
++            "unauthorized": "Sign in again to manage your passkeys.",
++            "step_up_required": "Your confirmation expired. Try again to confirm this change.",
+             "last_login_method": "Add another available login method before deleting your last passkey so you can still log in.",
+             "invalid_auth": "The passkey could not be verified. Try adding it again."
+           }
+diff --git a/src/util/webauthn.ts b/src/util/webauthn.ts
+index 49241e1..35f2366 100644
+--- a/src/util/webauthn.ts
++++ b/src/util/webauthn.ts
+@@ -2,6 +2,9 @@
+ // available in newer browsers.
+ export const isWebAuthnSupported = (): boolean =>
+   typeof PublicKeyCredential !== "undefined" &&
++  typeof navigator.credentials?.create === "function" &&
++  typeof navigator.credentials?.get === "function" &&
++  typeof PublicKeyCredential.prototype?.toJSON === "function" &&
+   typeof PublicKeyCredential.parseCreationOptionsFromJSON === "function" &&
+   typeof PublicKeyCredential.parseRequestOptionsFromJSON === "function";
+ 
+@@ -39,10 +42,12 @@ export const createWebAuthnCredential = async (
+ };
+ 
+ export const getWebAuthnCredential = async (
+-  options: PublicKeyCredentialRequestOptionsJSON
++  options: PublicKeyCredentialRequestOptionsJSON,
++  signal?: AbortSignal
+ ): Promise<AuthenticationResponseJSON> => {
+   const credential = (await navigator.credentials.get({
+     publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
++    signal,
+   })) as PublicKeyCredential | null;
+ 
+   if (!credential) {
+diff --git a/test/dialogs/step-up/step-up.test.ts b/test/dialogs/step-up/step-up.test.ts
+new file mode 100644
+index 0000000..5388665
+--- /dev/null
++++ b/test/dialogs/step-up/step-up.test.ts
+@@ -0,0 +1,271 @@
++import { ContextProvider } from "@lit/context";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { internationalizationContext } from "../../../src/data/context";
++import type { StepUpHandler } from "../../../src/data/step-up";
++import "../../../src/dialogs/step-up/dialog-step-up";
++import type { StepUpDialogParams } from "../../../src/dialogs/step-up/show-dialog-step-up";
++import { withStepUp } from "../../../src/dialogs/step-up/show-dialog-step-up";
++import type { HomeAssistantInternationalization } from "../../../src/types";
++import {
++  getWebAuthnCredential,
++  isWebAuthnUsable,
++} from "../../../src/util/webauthn";
++
++vi.mock("../../../src/components/ha-alert", () => ({}));
++vi.mock("../../../src/components/ha-button", () => ({}));
++vi.mock("../../../src/components/ha-dialog", () => ({}));
++vi.mock("../../../src/components/ha-dialog-footer", () => ({}));
++vi.mock("../../../src/components/input/ha-input", () => ({}));
++vi.mock(import("../../../src/util/webauthn"), async (importOriginal) => ({
++  ...(await importOriginal()),
++  getWebAuthnCredential: vi.fn(),
++  isWebAuthnUsable: vi.fn(() => true),
++}));
++
++const password: StepUpHandler = ["homeassistant", null];
++const passkey: StepUpHandler = ["webauthn", "my-provider"];
++const required = { code: "step_up_required" };
++const options = { challenge: "challenge" };
++const assertion = {
++  id: "key",
++  rawId: "key",
++  type: "public-key",
++  response: {
++    clientDataJSON: "client",
++    authenticatorData: "auth",
++    signature: "signature",
++  },
++  clientExtensionResults: {},
++} satisfies AuthenticationResponseJSON;
++
++describe("step-up confirmation", () => {
++  let host: HTMLElement;
++  let dialog: HTMLElementTagNameMap["dialog-step-up"];
++  const callWS = vi.fn();
++  const action = vi.fn();
++  const run = () => withStepUp(host, callWS, action);
++  const primary = () =>
++    dialog.shadowRoot!.querySelector<HTMLElement>('[slot="primaryAction"]')!;
++  const alternate = () =>
++    dialog.shadowRoot!.querySelector<HTMLElement>(".content ha-button");
++  const input = () => dialog.shadowRoot!.querySelector("ha-input")!;
++  const enterPassword = (value: string) => {
++    input().value = value;
++    input().dispatchEvent(new Event("input"));
++    input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
++  };
++  const waitForDialog = async () => {
++    await vi.waitFor(() =>
++      expect(host.querySelector("dialog-step-up")).toBeTruthy()
++    );
++    await dialog.updateComplete;
++  };
++  const status = (...handlers: StepUpHandler[]) =>
++    callWS.mockResolvedValueOnce({ expires_at: null, handlers });
++
++  beforeEach(() => {
++    host = document.createElement("div");
++    document.body.append(host);
++    const provider = new ContextProvider(host, {
++      context: internationalizationContext,
++      initialValue: {
++        localize: (key: string) => key,
++      } as HomeAssistantInternationalization,
++    });
++    provider.hostConnected();
++    host.addEventListener("show-dialog", (ev) => {
++      dialog = document.createElement("dialog-step-up");
++      dialog.params = ev.detail.dialogParams as StepUpDialogParams;
++      host.append(dialog);
++      // Emulate ha-dialog finishing its close animation.
++      dialog.updateComplete.then(() => {
++        Object.defineProperty(
++          dialog.shadowRoot!.querySelector("ha-dialog")!,
++          "open",
++          {
++            set(open) {
++              if (!open) {
++                this.dispatchEvent(
++                  new Event("closed", { bubbles: true, composed: true })
++                );
++              }
++            },
++          }
++        );
++      });
++    });
++    action.mockRejectedValueOnce(required).mockResolvedValue("done");
++  });
++
++  afterEach(() => {
++    host.remove();
++    vi.resetAllMocks();
++  });
++
++  it("does not ask for confirmation on success or an unrelated failure", async () => {
++    action
++      .mockReset()
++      .mockResolvedValueOnce("done")
++      .mockRejectedValueOnce({ code: "unauthorized" });
++    await expect(run()).resolves.toBe("done");
++    await expect(run()).rejects.toEqual({ code: "unauthorized" });
++    expect(callWS).not.toHaveBeenCalled();
++    expect(action).toHaveBeenCalledTimes(2);
++  });
++
++  it("uses a confirmation completed while checking status and retries only once", async () => {
++    callWS.mockResolvedValue({
++      expires_at: "2030-01-01T00:00:00Z",
++      handlers: [],
++    });
++    action.mockRejectedValueOnce(required);
++    await expect(run()).rejects.toEqual(required);
++    expect(action).toHaveBeenCalledTimes(2);
++    expect(callWS).toHaveBeenCalledExactlyOnceWith({
++      type: "auth/step_up/status",
++    });
++  });
++
++  it("uses the selected provider and sends the assertion as an object, even on a double click", async () => {
++    status(password, passkey).mockResolvedValueOnce(options);
++    vi.mocked(getWebAuthnCredential).mockResolvedValue(assertion);
++    const result = run();
++    await waitForDialog();
++    primary().click();
++    primary().click();
++    await expect(result).resolves.toBe("done");
++    expect(callWS.mock.calls).toEqual([
++      [{ type: "auth/step_up/status" }],
++      [{ type: "auth/step_up/start", handler: passkey }],
++      [
++        {
++          type: "auth/step_up",
++          handler: passkey,
++          data: { authentication_credential: assertion },
++        },
++      ],
++    ]);
++    expect(getWebAuthnCredential).toHaveBeenCalledExactlyOnceWith(
++      options,
++      expect.any(AbortSignal)
++    );
++    expect(action).toHaveBeenCalledTimes(2);
++  });
++
++  it("lets the user switch to password after dismissing the passkey prompt", async () => {
++    status(passkey, password).mockResolvedValueOnce(options);
++    vi.mocked(getWebAuthnCredential).mockRejectedValue(
++      new DOMException("Canceled", "NotAllowedError")
++    );
++    const result = run();
++    await waitForDialog();
++    primary().click();
++    await vi.waitFor(() =>
++      expect(getWebAuthnCredential).toHaveBeenCalledOnce()
++    );
++    expect(dialog.shadowRoot!.querySelector("ha-alert")).toBeNull();
++    expect(callWS).toHaveBeenCalledTimes(2);
++    alternate()!.click();
++    await dialog.updateComplete;
++    enterPassword("test-password");
++    await expect(result).resolves.toBe("done");
++    expect(callWS).toHaveBeenNthCalledWith(3, {
++      type: "auth/step_up/start",
++      handler: password,
++    });
++    expect(callWS).toHaveBeenLastCalledWith({
++      type: "auth/step_up",
++      handler: password,
++      data: { password: "test-password" },
++    });
++    expect(action).toHaveBeenCalledTimes(2);
++  });
++
++  it.each([
++    ["invalid_step_up", "wrong_password"],
++    ["too_many_attempts", "too_many_attempts"],
++    ["step_up_unavailable", "unavailable"],
++    ["invalid_provider", "unavailable"],
++    ["unknown", "failed"],
++  ])(
++    "clears the password and keeps the dialog open on %s",
++    async (code, key) => {
++      status(password)
++        .mockResolvedValueOnce({})
++        .mockRejectedValueOnce({ code });
++      const result = run();
++      await waitForDialog();
++      enterPassword("");
++      expect(callWS).toHaveBeenCalledOnce();
++      const previous = input();
++      enterPassword("incorrect");
++      await vi.waitFor(() =>
++        expect(
++          dialog.shadowRoot!.querySelector("ha-alert")?.textContent
++        ).toContain("ui.dialogs.step_up." + key)
++      );
++      expect(input()).not.toBe(previous);
++      expect(input().value ?? "").toBe("");
++      expect(action).toHaveBeenCalledOnce();
++      dialog.closeDialog();
++      await expect(result).rejects.toMatchObject({ name: "AbortError" });
++    }
++  );
++
++  it("falls back to password in browsers without WebAuthn", async () => {
++    vi.mocked(isWebAuthnUsable).mockReturnValue(false);
++    status(passkey, password);
++    const result = run();
++    await waitForDialog();
++    expect(alternate()).toBeNull();
++    enterPassword("password");
++    await expect(result).resolves.toBe("done");
++    expect(getWebAuthnCredential).not.toHaveBeenCalled();
++  });
++
++  it("offers no verification when no supported provider is available", async () => {
++    vi.mocked(isWebAuthnUsable).mockReturnValue(false);
++    status(passkey, ["custom", null]);
++    const result = run();
++    await waitForDialog();
++    expect(primary()).toBeNull();
++    expect(input()).toBeNull();
++    expect(dialog.shadowRoot!.textContent).toContain(
++      "ui.dialogs.step_up.sign_in_again"
++    );
++    dialog.closeDialog();
++    await expect(result).rejects.toMatchObject({ name: "AbortError" });
++    expect(action).toHaveBeenCalledOnce();
++  });
++
++  it("aborts pending WebAuthn and ignores a late result on dismissal", async () => {
++    status(passkey).mockResolvedValueOnce(options);
++    let finish!: (value: AuthenticationResponseJSON) => void;
++    const pending = new Promise<AuthenticationResponseJSON>((resolve) => {
++      finish = resolve;
++    });
++    vi.mocked(getWebAuthnCredential).mockReturnValue(pending);
++    const result = run();
++    await waitForDialog();
++    primary().click();
++    await vi.waitFor(() =>
++      expect(getWebAuthnCredential).toHaveBeenCalledOnce()
++    );
++    const signal = vi.mocked(getWebAuthnCredential).mock.calls[0][1]!;
++    dialog.closeDialog();
++    await expect(result).rejects.toMatchObject({ name: "AbortError" });
++    expect(signal.aborted).toBe(true);
++    finish(assertion);
++    await pending;
++    expect(callWS).toHaveBeenCalledTimes(2);
++    expect(action).toHaveBeenCalledOnce();
++  });
++
++  it("does not retry after navigation away from the calling element", async () => {
++    status(password);
++    const result = run();
++    host.remove();
++    await expect(result).rejects.toMatchObject({ name: "AbortError" });
++    expect(action).toHaveBeenCalledOnce();
++  });
++});
+diff --git a/test/panels/profile/ha-passkeys-card.test.ts b/test/panels/profile/ha-passkeys-card.test.ts
+index 060bad3..96ebd69 100644
+--- a/test/panels/profile/ha-passkeys-card.test.ts
++++ b/test/panels/profile/ha-passkeys-card.test.ts
+@@ -1,9 +1,11 @@
+-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { relativeTime } from "../../../src/common/datetime/relative_time";
+ import {
+   showAlertDialog,
+   showConfirmationDialog,
+   showPromptDialog,
+ } from "../../../src/dialogs/generic/show-dialog-box";
++import { withStepUp } from "../../../src/dialogs/step-up/show-dialog-step-up";
+ import "../../../src/panels/profile/ha-passkeys-card";
+ import type { HomeAssistant } from "../../../src/types";
+ import { createWebAuthnCredential } from "../../../src/util/webauthn";
+@@ -14,16 +16,19 @@ vi.mock("../../../src/components/ha-card", () => ({}));
+ vi.mock("../../../src/components/ha-icon-button", () => ({}));
+ vi.mock("../../../src/components/ha-settings-row", () => ({}));
+ vi.mock("../../../src/common/datetime/relative_time", () => ({
+-  relativeTime: () => "time",
++  relativeTime: vi.fn(() => "time"),
+ }));
+ vi.mock("../../../src/dialogs/generic/show-dialog-box", () => ({
+   showAlertDialog: vi.fn(),
+   showConfirmationDialog: vi.fn(),
+   showPromptDialog: vi.fn(),
+ }));
+-vi.mock("../../../src/util/webauthn", () => ({
++vi.mock("../../../src/dialogs/step-up/show-dialog-step-up", () => ({
++  withStepUp: vi.fn((_element, _callWS, action) => action()),
++}));
++vi.mock(import("../../../src/util/webauthn"), async (importOriginal) => ({
++  ...(await importOriginal()),
+   createWebAuthnCredential: vi.fn(),
+-  isWebAuthnAborted: () => false,
+   isWebAuthnOriginSecure: () => true,
+   isWebAuthnUsable: () => true,
+ }));
+@@ -59,10 +64,18 @@ describe("passkey management", () => {
+   let card: HTMLElementTagNameMap["ha-passkeys-card"];
+   let callWS: ReturnType<typeof vi.fn>;
+ 
+-  beforeEach(async () => {
++  const addButton = () => card.shadowRoot!.querySelector("ha-button")!;
++  const renameButton = () =>
++    card.shadowRoot!.querySelectorAll("ha-icon-button")[0];
++  const deleteButton = () =>
++    card.shadowRoot!.querySelectorAll("ha-icon-button")[1];
++
++  const mountCard = async (
++    lastUsedAt: number | null = credential.last_used_at
++  ) => {
+     callWS = vi.fn(async ({ type }: { type: string }) => {
+       if (type === "config/auth_provider/webauthn/list") {
+-        return [credential];
++        return [{ ...credential, last_used_at: lastUsedAt }];
+       }
+       if (type === "config/auth_provider/webauthn/register") {
+         return options;
+@@ -82,17 +95,32 @@ describe("passkey management", () => {
+       expect(card.shadowRoot?.querySelector("ha-icon-button")).not.toBeNull()
+     );
+     callWS.mockClear();
+-  });
++  };
+ 
+   afterEach(() => {
+     card.remove();
++    vi.unstubAllGlobals();
+     vi.resetAllMocks();
+   });
+ 
++  it("does not format a missing last use as the Unix epoch", async () => {
++    await mountCard(null);
++    const dates = vi.mocked(relativeTime).mock.calls.map(([date]) => date);
++    expect(dates).toContainEqual(new Date(credential.created_at * 1000));
++    expect(dates).not.toContainEqual(new Date(0));
++  });
++
++  it("formats the last sign-in time in seconds", async () => {
++    await mountCard();
++    const dates = vi.mocked(relativeTime).mock.calls.map(([date]) => date);
++    expect(dates).toContainEqual(new Date(credential.last_used_at * 1000));
++  });
++
+   it("does not start a registration when naming is canceled", async () => {
++    await mountCard();
+     vi.mocked(showPromptDialog).mockResolvedValue(null);
+ 
+-    card.shadowRoot!.querySelector<HTMLElement>("ha-button")!.click();
++    addButton().click();
+     await card.updateComplete;
+ 
+     expect(showPromptDialog).toHaveBeenCalledOnce();
+@@ -101,45 +129,213 @@ describe("passkey management", () => {
+   });
+ 
+   it("registers once using Core's options and refreshes the current user", async () => {
++    await mountCard();
++    vi.stubGlobal("navigator", { userActivation: { isActive: true } });
++    vi.mocked(showPromptDialog).mockResolvedValue("  New key  ");
+     const refresh = vi.fn();
+     card.addEventListener("hass-refresh-current-user", refresh);
+-    const button = card.shadowRoot!.querySelector<HTMLElement>("ha-button")!;
+-    button.click();
+-    button.click();
++    addButton().click();
++    addButton().click();
+ 
+     await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+     expect(showPromptDialog).toHaveBeenCalledOnce();
++    expect(showConfirmationDialog).not.toHaveBeenCalled();
++    expect(withStepUp).toHaveBeenCalledExactlyOnceWith(
++      card,
++      callWS,
++      expect.any(Function)
++    );
+     expect(createWebAuthnCredential).toHaveBeenCalledExactlyOnceWith(options);
+     expect(callWS).toHaveBeenCalledWith({
+       type: "config/auth_provider/webauthn/register_verify",
+       credential: registration,
+       name: "New key",
+     });
++    expect(callWS).toHaveBeenLastCalledWith({
++      type: "config/auth_provider/webauthn/list",
++    });
++  });
++
++  it("waits for a fresh gesture when step-up consumed activation", async () => {
++    await mountCard();
++    vi.stubGlobal("navigator", { userActivation: { isActive: false } });
++    vi.mocked(showConfirmationDialog).mockResolvedValue(false);
++    addButton().click();
++
++    await vi.waitFor(() =>
++      expect(showConfirmationDialog).toHaveBeenCalledOnce()
++    );
++    expect(callWS).toHaveBeenCalledExactlyOnceWith({
++      type: "config/auth_provider/webauthn/register",
++    });
++    expect(createWebAuthnCredential).not.toHaveBeenCalled();
++    expect(showAlertDialog).not.toHaveBeenCalled();
++  });
++
++  it("does not prompt for a passkey after leaving the profile", async () => {
++    await mountCard();
++    callWS.mockImplementationOnce(async () => {
++      card.remove();
++      return options;
++    });
++    addButton().click();
++
++    await vi.waitFor(() => expect(callWS).toHaveBeenCalledOnce());
++    expect(showConfirmationDialog).not.toHaveBeenCalled();
++    expect(createWebAuthnCredential).not.toHaveBeenCalled();
++  });
++
++  it.each(["too_many_passkeys", "step_up_required", "unauthorized"])(
++    "reports %s before starting the authenticator",
++    async (code) => {
++      await mountCard();
++      callWS.mockRejectedValueOnce({ code });
++      addButton().click();
++
++      await vi.waitFor(() =>
++        expect(showAlertDialog).toHaveBeenCalledWith(
++          card,
++          expect.objectContaining({
++            text: `ui.panel.profile.passkeys.errors.${code}`,
++          })
++        )
++      );
++      expect(createWebAuthnCredential).not.toHaveBeenCalled();
++    }
++  );
++
++  it("does not repeat registration if verification requires step-up", async () => {
++    await mountCard();
++    callWS
++      .mockResolvedValueOnce(options)
++      .mockRejectedValueOnce({ code: "step_up_required" });
++    addButton().click();
++
++    await vi.waitFor(() => expect(showAlertDialog).toHaveBeenCalledOnce());
++    expect(withStepUp).toHaveBeenCalledOnce();
++    expect(createWebAuthnCredential).toHaveBeenCalledOnce();
++    expect(callWS).toHaveBeenCalledTimes(2);
++  });
++
++  it.each(["  ", "🔑".repeat(65)])(
++    "rejects invalid names before starting registration or renaming (%#)",
++    async (name) => {
++      await mountCard();
++      vi.mocked(showPromptDialog).mockResolvedValue(name);
++      addButton().click();
++      await vi.waitFor(() => expect(showAlertDialog).toHaveBeenCalledOnce());
++      renameButton().click();
++      await vi.waitFor(() => expect(showAlertDialog).toHaveBeenCalledTimes(2));
++      expect(callWS).not.toHaveBeenCalled();
++      expect(withStepUp).not.toHaveBeenCalled();
++    }
++  );
++
++  it("renames once without step-up and remembers the trimmed Unicode name", async () => {
++    await mountCard();
++    const name = "🔑".repeat(64);
++    vi.mocked(showPromptDialog).mockResolvedValue(` ${name} `);
++    renameButton().click();
++    renameButton().click();
++    await vi.waitFor(() =>
++      expect(callWS).toHaveBeenCalledExactlyOnceWith({
++        type: "config/auth_provider/webauthn/rename",
++        credential_id: credential.credential_id,
++        name,
++      })
++    );
++    renameButton().click();
++    await card.updateComplete;
++    expect(showPromptDialog).toHaveBeenCalledTimes(2);
++    expect(showPromptDialog).toHaveBeenLastCalledWith(
++      card,
++      expect.objectContaining({ defaultValue: name })
++    );
++    expect(callWS).toHaveBeenCalledOnce();
++    expect(withStepUp).not.toHaveBeenCalled();
++  });
++
++  it("cancels a step-up without deleting or refreshing and unlocks the card", async () => {
++    await mountCard();
++    const refresh = vi.fn();
++    card.addEventListener("hass-refresh-tokens", refresh);
++    vi.mocked(withStepUp).mockRejectedValueOnce(
++      new DOMException("Canceled", "AbortError")
++    );
++    deleteButton().click();
++    deleteButton().click();
++    addButton().click();
++
++    await vi.waitFor(() => expect(withStepUp).toHaveBeenCalledOnce());
++    expect(showConfirmationDialog).toHaveBeenCalledOnce();
++    expect(showPromptDialog).not.toHaveBeenCalled();
++    expect(callWS).not.toHaveBeenCalled();
++    expect(showAlertDialog).not.toHaveBeenCalled();
++    expect(refresh).not.toHaveBeenCalled();
++    vi.mocked(showPromptDialog).mockResolvedValue(null);
++    renameButton().click();
++    expect(showPromptDialog).toHaveBeenCalledOnce();
++  });
++
++  it("never starts step-up if the user declines deletion", async () => {
++    await mountCard();
++    vi.mocked(showConfirmationDialog).mockResolvedValue(false);
++    deleteButton().click();
++    await card.updateComplete;
++    expect(showConfirmationDialog).toHaveBeenCalledOnce();
++    expect(withStepUp).not.toHaveBeenCalled();
++    expect(callWS).not.toHaveBeenCalled();
+   });
+ 
+   it("refreshes account and session state after deleting a passkey", async () => {
++    await mountCard();
+     const refresh = vi.fn();
+     const refreshTokens = vi.fn();
+     card.addEventListener("hass-refresh-current-user", refresh);
+     card.addEventListener("hass-refresh-tokens", refreshTokens);
+-    card.shadowRoot!.querySelectorAll<HTMLElement>("ha-icon-button")[1].click();
++    callWS
++      .mockResolvedValueOnce(undefined)
++      .mockRejectedValueOnce(new Error("Disconnected"));
++    deleteButton().click();
++    deleteButton().click();
+ 
+     await vi.waitFor(() => expect(refreshTokens).toHaveBeenCalledOnce());
+     expect(refresh).toHaveBeenCalledOnce();
++    expect(withStepUp).toHaveBeenCalledExactlyOnceWith(
++      card,
++      callWS,
++      expect.any(Function)
++    );
+     expect(callWS).toHaveBeenCalledWith({
+       type: "config/auth_provider/webauthn/delete",
+       credential_id: credential.credential_id,
+     });
++    expect(deleteButton()).toBeUndefined();
++  });
++
++  it("refreshes the list when another session already deleted the passkey", async () => {
++    await mountCard();
++    callWS
++      .mockRejectedValueOnce({ code: "credential_not_found" })
++      .mockResolvedValueOnce([]);
++    deleteButton().click();
++
++    await vi.waitFor(() => expect(showAlertDialog).toHaveBeenCalledOnce());
++    expect(callWS).toHaveBeenLastCalledWith({
++      type: "config/auth_provider/webauthn/list",
++    });
++    expect(deleteButton()).toBeUndefined();
+   });
+ 
+   it("retains credentials and reports Core's last-login-method refusal", async () => {
++    await mountCard();
+     const refresh = vi.fn();
+     card.addEventListener("hass-refresh-current-user", refresh);
+     callWS.mockRejectedValueOnce({
+       code: "last_login_method",
+       message: "Last login method",
+     });
+-    card.shadowRoot!.querySelectorAll<HTMLElement>("ha-icon-button")[1].click();
++    deleteButton().click();
+ 
+     await vi.waitFor(() => expect(showAlertDialog).toHaveBeenCalledOnce());
+     expect(showAlertDialog).toHaveBeenCalledWith(
+diff --git a/test/util/webauthn.test.ts b/test/util/webauthn.test.ts
+new file mode 100644
+index 0000000..afa9258
+--- /dev/null
++++ b/test/util/webauthn.test.ts
+@@ -0,0 +1,155 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import {
++  createWebAuthnCredential,
++  getWebAuthnCredential,
++  isWebAuthnAborted,
++  isWebAuthnOriginSecure,
++  isWebAuthnSupported,
++  isWebAuthnUsable,
++} from "../../src/util/webauthn";
++
++afterEach(() => {
++  vi.unstubAllGlobals();
++});
++
++describe("WebAuthn availability", () => {
++  const api = {
++    parseCreationOptionsFromJSON: vi.fn(),
++    parseRequestOptionsFromJSON: vi.fn(),
++    prototype: { toJSON: vi.fn() },
++  };
++  const credentials = { create: vi.fn(), get: vi.fn() };
++
++  beforeEach(() => {
++    vi.stubGlobal("location", new URL("https://home.example"));
++    vi.stubGlobal("PublicKeyCredential", api);
++    vi.stubGlobal("navigator", { credentials });
++  });
++
++  it.each([
++    ["https://home.example:8123", true],
++    ["http://home.example:8123", false],
++    ["http://localhost:8123", false],
++    ["https://192.0.2.1:8123", false],
++    ["https://[2001:db8::1]:8123", false],
++  ] as const)("checks the relying party origin %s", (url, allowed) => {
++    vi.stubGlobal("location", new URL(url));
++
++    expect(isWebAuthnSupported()).toBe(true);
++    expect(isWebAuthnOriginSecure()).toBe(allowed);
++    expect(isWebAuthnUsable()).toBe(allowed);
++  });
++
++  it.each([
++    ["PublicKeyCredential", undefined, credentials],
++    [
++      "parseCreationOptionsFromJSON",
++      { ...api, parseCreationOptionsFromJSON: undefined },
++      credentials,
++    ],
++    [
++      "parseRequestOptionsFromJSON",
++      { ...api, parseRequestOptionsFromJSON: undefined },
++      credentials,
++    ],
++    ["toJSON", { ...api, prototype: {} }, credentials],
++    ["credentials", api, undefined],
++    ["credentials.create", api, { get: vi.fn() }],
++    ["credentials.get", api, { create: vi.fn() }],
++  ] as const)(
++    "disables WebAuthn on HTTPS when %s is missing",
++    (_, credentialClass, container) => {
++      vi.stubGlobal("PublicKeyCredential", credentialClass);
++      vi.stubGlobal("navigator", { credentials: container });
++
++      expect(isWebAuthnSupported()).toBe(false);
++      expect(isWebAuthnUsable()).toBe(false);
++    }
++  );
++});
++
++describe("WebAuthn cancellation", () => {
++  it.each(["AbortError", "NotAllowedError"])("recognizes %s", (name) => {
++    expect(isWebAuthnAborted(new DOMException("", name))).toBe(true);
++  });
++
++  it("does not suppress security or non-DOM errors", () => {
++    expect(isWebAuthnAborted(new DOMException("", "SecurityError"))).toBe(
++      false
++    );
++    expect(isWebAuthnAborted({ name: "AbortError" })).toBe(false);
++  });
++});
++
++describe("WebAuthn credentials", () => {
++  const creation = {
++    challenge: "AQID",
++    rp: { name: "Home Assistant" },
++    user: { id: "BAUG", name: "User", displayName: "User" },
++    pubKeyCredParams: [{ type: "public-key", alg: -7 }],
++  } satisfies PublicKeyCredentialCreationOptionsJSON;
++  const request = { challenge: "AQID", rpId: "home.example" };
++
++  it("passes the login cancellation signal to the browser and preserves its error", async () => {
++    const controller = new AbortController();
++    const get = vi.fn(async ({ signal }: CredentialRequestOptions) => {
++      signal?.throwIfAborted();
++      return null;
++    });
++    vi.stubGlobal("PublicKeyCredential", {
++      parseRequestOptionsFromJSON: vi.fn(),
++    });
++    vi.stubGlobal("navigator", { credentials: { get } });
++
++    controller.abort();
++    await expect(
++      getWebAuthnCredential(request, controller.signal)
++    ).rejects.toBe(controller.signal.reason);
++    expect(get).toHaveBeenCalledOnce();
++  });
++
++  const ceremonies = [
++    {
++      method: "create",
++      parser: "parseCreationOptionsFromJSON",
++      options: creation,
++      run: () => createWebAuthnCredential(creation),
++    },
++    {
++      method: "get",
++      parser: "parseRequestOptionsFromJSON",
++      options: request,
++      run: () => getWebAuthnCredential(request),
++    },
++  ];
++
++  it.each(ceremonies)(
++    "passes parsed options to credentials.$method and returns the serialized result",
++    async ({ method, parser, options, run }) => {
++      const parsed = { challenge: new Uint8Array([1, 2, 3]) };
++      const parse = vi.fn(() => parsed);
++      const result = { id: "credential" };
++      const authenticate = vi.fn(async () => ({ toJSON: () => result }));
++      vi.stubGlobal("PublicKeyCredential", { [parser]: parse });
++      vi.stubGlobal("navigator", { credentials: { [method]: authenticate } });
++
++      expect(await run()).toBe(result);
++      expect(parse).toHaveBeenCalledExactlyOnceWith(options);
++      expect(authenticate).toHaveBeenCalledExactlyOnceWith({
++        publicKey: parsed,
++      });
++    }
++  );
++
++  it.each(ceremonies)(
++    "rejects a null result from credentials.$method",
++    async ({ method, parser, run }) => {
++      vi.stubGlobal("PublicKeyCredential", { [parser]: vi.fn() });
++      vi.stubGlobal("navigator", {
++        credentials: { [method]: async () => null },
++      });
++
++      await expect(run()).rejects.toThrow("did not return a credential");
++    }
++  );
++});

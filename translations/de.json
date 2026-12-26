@@ -1,0 +1,193 @@
+{
+  "ui": {
+    "dialogs": {
+      "step_up": {
+        "title": "Identität bestätigen",
+        "passkey_intro": "Bestätige diese Änderung mit einem Passkey für {domain}.",
+        "password_intro": "Gib dein aktuelles Home Assistant-Passwort ein, um diese Änderung zu bestätigen.",
+        "password": "Aktuelles Passwort",
+        "verify": "Bestätigen",
+        "use_passkey": "Passkey verwenden",
+        "switch_password": "Stattdessen Passwort verwenden",
+        "switch_passkey": "Stattdessen Passkey verwenden",
+        "sign_in_again": "Du kannst diese Änderung hier nicht bestätigen. Melde dich in einem unterstützten Browser über deine gewohnte Home Assistant-Adresse erneut an.",
+        "wrong_password": "Das Passwort ist falsch. Versuche es erneut.",
+        "invalid_passkey": "Dieser Passkey konnte nicht überprüft werden. Versuche es mit einem Passkey, der für dieses Konto registriert ist.",
+        "unavailable": "Diese Methode ist hier nicht verfügbar. Wähle eine andere Methode oder melde dich erneut an.",
+        "too_many_attempts": "Zu viele Versuche. Versuche es in ein paar Minuten erneut.",
+        "failed": "Deine Identität konnte nicht bestätigt werden. Versuche es erneut."
+      }
+    },
+    "panel": {
+      "profile": {
+        "passkeys": {
+          "header": "Passkeys",
+          "description": "Mit einem Passkey kannst du dich ohne Passwort anmelden. Nutze dafür deinen Fingerabdruck, die Gesichtserkennung, die Bildschirmsperre oder einen Sicherheitsschlüssel.",
+          "empty_state": "Du hast noch keine Passkeys.",
+          "created_last_used": "Erstellt {created}, zuletzt verwendet {last_used}",
+          "created_never_used": "Erstellt {created}, noch nie verwendet",
+          "registered_for": "Registriert für {domain}",
+          "add": "Passkey hinzufügen",
+          "continue_registration": "Passkey-Erstellung fortsetzen",
+          "add_failed": "Der Passkey konnte nicht hinzugefügt werden.",
+          "load_failed": "Deine Passkeys konnten nicht geladen werden.",
+          "requires_https": "Passkeys funktionieren nur, wenn du Home Assistant über HTTPS öffnest.",
+          "invalid_origin": "Für diese Adresse kannst du keine Passkeys verwenden. Öffne Home Assistant über HTTPS mit dem Hostnamen aus deiner internen oder externen Home Assistant-URL.",
+          "not_supported": "Dieser Browser unterstützt keine Passkeys.",
+          "name": "Name",
+          "name_title": "Passkey benennen",
+          "rename_title": "Passkey umbenennen",
+          "rename_failed": "Der Passkey konnte nicht umbenannt werden.",
+          "confirm_delete_title": "Passkey löschen?",
+          "confirm_delete_text": "Wenn du „{name}“ aus Home Assistant löschst, werden alle Geräte abgemeldet, die diesen Passkey zur Anmeldung verwendet haben. Du kannst dich mit diesem Passkey nicht mehr anmelden.",
+          "delete_failed": "Der Passkey konnte nicht gelöscht werden.",
+          "errors": {
+            "credential_already_registered": "Dieser Passkey ist bereits registriert. Wähle einen anderen Passkey oder Sicherheitsschlüssel.",
+            "credential_not_found": "Dieser Passkey existiert nicht mehr.",
+            "too_many_passkeys": "Du hast die maximale Anzahl an Passkeys erreicht. Lösche einen Passkey, bevor du einen weiteren hinzufügst.",
+            "invalid_name": "Gib einen Namen mit 1 bis 64 Zeichen ein.",
+            "unauthorized": "Melde dich erneut an, um deine Passkeys zu verwalten.",
+            "step_up_required": "Deine Bestätigung ist abgelaufen. Bestätige diese Änderung erneut.",
+            "last_login_method": "Richte eine weitere Anmeldemethode ein, bevor du deinen letzten Passkey löschst. So kannst du dich weiterhin anmelden.",
+            "invalid_auth": "Der Passkey konnte nicht überprüft werden. Versuche erneut, ihn hinzuzufügen."
+          }
+        }
+      },
+      "page-authorize": {
+        "initializing": "Anmeldung wird vorbereitet",
+        "authorizing": "Bei deiner Home Assistant-Instanz anmelden",
+        "authorizing_app": "Du bist dabei, der Home Assistant Companion-App für {app} Zugriff auf deine Home Assistant-Instanz zu geben.",
+        "authorizing_client": "Du bist dabei, {clientId} Zugriff auf deine Home Assistant-Instanz zu geben.",
+        "pick_auth_provider": "Oder anmelden mit",
+        "abort_intro": "Anmeldung abgebrochen",
+        "store_token": "Angemeldet bleiben",
+        "help": "Hilfe",
+        "welcome_home": "Willkommen zu Hause!",
+        "just_checking": "Einen Moment bitte",
+        "who_is_logging_in": "Wer meldet sich an?",
+        "other_options": "Weitere Anmeldemöglichkeiten",
+        "forgot_password": "Passwort vergessen?",
+        "form": {
+          "working": "Bitte warten",
+          "unknown_error": "Etwas ist schiefgelaufen.",
+          "next": "Anmelden",
+          "previous": "Zurück",
+          "start_over": "Neu beginnen",
+          "error": "Fehler bei der Anmeldung – {error}",
+          "error_required": "Pflichtfeld",
+          "hide_password": "Passwort ausblenden",
+          "show_password": "Passwort anzeigen",
+          "providers": {
+            "command_line": {
+              "step": {
+                "init": {
+                  "data": {
+                    "username": "Benutzername",
+                    "password": "Passwort"
+                  }
+                },
+                "mfa": {
+                  "data": {
+                    "code": "Code für die Zwei-Faktor-Authentifizierung"
+                  },
+                  "description": "Öffne {mfa_module_name} auf deinem Gerät, um den Code für die Zwei-Faktor-Authentifizierung abzulesen."
+                }
+              },
+              "error": {
+                "invalid_auth": "Benutzername oder Passwort ist falsch.",
+                "invalid_code": "Der Bestätigungscode ist ungültig."
+              },
+              "abort": {
+                "login_expired": "Deine Sitzung ist abgelaufen. Melde dich erneut an."
+              }
+            },
+            "homeassistant": {
+              "step": {
+                "init": {
+                  "data": {
+                    "username": "Benutzername",
+                    "password": "Passwort"
+                  }
+                },
+                "mfa": {
+                  "data": {
+                    "code": "Code für die Zwei-Faktor-Authentifizierung"
+                  },
+                  "description": "Öffne {mfa_module_name} auf deinem Gerät, um den Code für die Zwei-Faktor-Authentifizierung abzulesen."
+                }
+              },
+              "error": {
+                "invalid_auth": "Benutzername oder Passwort ist falsch.",
+                "invalid_code": "Der Bestätigungscode ist ungültig."
+              },
+              "abort": {
+                "login_expired": "Deine Sitzung ist abgelaufen. Melde dich erneut an."
+              }
+            },
+            "legacy_api_password": {
+              "step": {
+                "init": {
+                  "data": {
+                    "password": "API-Passwort"
+                  },
+                  "description": "Gib das API-Passwort aus deiner HTTP-Konfiguration ein."
+                },
+                "mfa": {
+                  "data": {
+                    "code": "Code für die Zwei-Faktor-Authentifizierung"
+                  },
+                  "description": "Öffne {mfa_module_name} auf deinem Gerät, um den Code für die Zwei-Faktor-Authentifizierung abzulesen."
+                }
+              },
+              "error": {
+                "invalid_auth": "Das API-Passwort ist falsch.",
+                "invalid_code": "Der Bestätigungscode ist ungültig."
+              },
+              "abort": {
+                "no_api_password_set": "Es ist kein API-Passwort eingerichtet.",
+                "login_expired": "Deine Sitzung ist abgelaufen. Melde dich erneut an."
+              }
+            },
+            "trusted_networks": {
+              "step": {
+                "init": {
+                  "data": {
+                    "user": "Benutzer"
+                  },
+                  "description": "Wähle das Konto aus, mit dem du dich anmelden möchtest."
+                }
+              },
+              "abort": {
+                "not_allowed": "Dieser Computer ist nicht zugelassen."
+              }
+            },
+            "webauthn": {
+              "login": "Mit Passkey anmelden",
+              "abort": {
+                "missing_origin": "Der Browser hat für diese Anmeldung mit Passkey keine Herkunftsadresse übermittelt. Öffne Home Assistant direkt und versuche es erneut.",
+                "invalid_origin": "Für diese Adresse kannst du keine Passkeys verwenden. Öffne Home Assistant über HTTPS mit dem Hostnamen aus deiner internen oder externen Home Assistant-URL.",
+                "login_expired": "Deine Sitzung ist abgelaufen. Melde dich erneut an."
+              },
+              "error": {
+                "invalid_auth": "Dein Passkey konnte nicht überprüft werden. Versuche es erneut."
+              },
+              "requires_https": "Passkeys funktionieren nur, wenn du Home Assistant über HTTPS öffnest.",
+              "not_supported": "Dieser Browser unterstützt keine Passkeys."
+            }
+          }
+        }
+      }
+    },
+    "common": {
+      "save": "Speichern",
+      "rename": "Umbenennen",
+      "delete": "Löschen",
+      "cancel": "Abbrechen",
+      "close": "Schließen",
+      "continue": "Weiter",
+      "ok": "OK",
+      "error_required": "Pflichtfeld",
+      "help": "Hilfe"
+    }
+  }
+}

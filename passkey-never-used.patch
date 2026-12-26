@@ -1,0 +1,170 @@
+diff --git a/src/data/auth_provider_webauthn.ts b/src/data/auth_provider_webauthn.ts
+index d5d8f07..00793f6 100644
+--- a/src/data/auth_provider_webauthn.ts
++++ b/src/data/auth_provider_webauthn.ts
+@@ -6,8 +6,8 @@ export interface WebAuthnCredentialMeta {
+   name: string;
+   /** Seconds since the epoch. */
+   created_at: number;
+-  /** Seconds since the epoch. */
+-  last_used_at: number;
++  /** Seconds since the epoch, or null until the first sign-in. */
++  last_used_at: number | null;
+ }
+ 
+ export const fetchWebAuthnCredentials = (hass: HomeAssistant) =>
+diff --git a/src/panels/profile/ha-passkeys-card.ts b/src/panels/profile/ha-passkeys-card.ts
+index 328a753..45ed781 100644
+--- a/src/panels/profile/ha-passkeys-card.ts
++++ b/src/panels/profile/ha-passkeys-card.ts
+@@ -100,19 +100,7 @@ class HaPasskeysCard extends LitElement {
+                               { domain: credential.rp_id }
+                             )}
+                           </div>
+-                          ${this.hass.localize(
+-                            "ui.panel.profile.passkeys.created_last_used",
+-                            {
+-                              created: relativeTime(
+-                                new Date(credential.created_at * 1000),
+-                                this.hass.locale
+-                              ),
+-                              last_used: relativeTime(
+-                                new Date(credential.last_used_at * 1000),
+-                                this.hass.locale
+-                              ),
+-                            }
+-                          )}
++                          ${this._formatUsage(credential)}
+                         </div>
+                         <ha-icon-button
+                           .credential=${credential}
+@@ -150,6 +138,28 @@ class HaPasskeysCard extends LitElement {
+     `;
+   }
+ 
++  private _formatUsage(credential: WebAuthnCredentialMeta): string {
++    const created = relativeTime(
++      new Date(credential.created_at * 1000),
++      this.hass.locale
++    );
++    if (credential.last_used_at === null) {
++      return this.hass.localize(
++        "ui.panel.profile.passkeys.created_never_used",
++        {
++          created,
++        }
++      );
++    }
++    return this.hass.localize("ui.panel.profile.passkeys.created_last_used", {
++      created,
++      last_used: relativeTime(
++        new Date(credential.last_used_at * 1000),
++        this.hass.locale
++      ),
++    });
++  }
++
+   private async _fetchCredentials(): Promise<void> {
+     try {
+       this._credentials = await fetchWebAuthnCredentials(this.hass);
+diff --git a/src/translations/en.json b/src/translations/en.json
+index 7a1621c..bdccba1 100644
+--- a/src/translations/en.json
++++ b/src/translations/en.json
+@@ -11483,6 +11483,7 @@
+           "description": "Passkeys let you log in with your fingerprint, face, screen lock, or a security key instead of your password.",
+           "empty_state": "You have no passkeys yet.",
+           "created_last_used": "Created {created}, last used {last_used}",
++          "created_never_used": "Created {created}, never used",
+           "registered_for": "Registered for {domain}",
+           "add": "Add passkey",
+           "add_failed": "Failed to add the passkey.",
+diff --git a/test/panels/profile/ha-passkeys-card.test.ts b/test/panels/profile/ha-passkeys-card.test.ts
+index 060bad3..624188f 100644
+--- a/test/panels/profile/ha-passkeys-card.test.ts
++++ b/test/panels/profile/ha-passkeys-card.test.ts
+@@ -1,4 +1,5 @@
+-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { relativeTime } from "../../../src/common/datetime/relative_time";
+ import {
+   showAlertDialog,
+   showConfirmationDialog,
+@@ -14,7 +15,7 @@ vi.mock("../../../src/components/ha-card", () => ({}));
+ vi.mock("../../../src/components/ha-icon-button", () => ({}));
+ vi.mock("../../../src/components/ha-settings-row", () => ({}));
+ vi.mock("../../../src/common/datetime/relative_time", () => ({
+-  relativeTime: () => "time",
++  relativeTime: vi.fn(() => "time"),
+ }));
+ vi.mock("../../../src/dialogs/generic/show-dialog-box", () => ({
+   showAlertDialog: vi.fn(),
+@@ -59,10 +60,12 @@ describe("passkey management", () => {
+   let card: HTMLElementTagNameMap["ha-passkeys-card"];
+   let callWS: ReturnType<typeof vi.fn>;
+ 
+-  beforeEach(async () => {
++  const mountCard = async (
++    lastUsedAt: number | null = credential.last_used_at
++  ) => {
+     callWS = vi.fn(async ({ type }: { type: string }) => {
+       if (type === "config/auth_provider/webauthn/list") {
+-        return [credential];
++        return [{ ...credential, last_used_at: lastUsedAt }];
+       }
+       if (type === "config/auth_provider/webauthn/register") {
+         return options;
+@@ -82,14 +85,28 @@ describe("passkey management", () => {
+       expect(card.shadowRoot?.querySelector("ha-icon-button")).not.toBeNull()
+     );
+     callWS.mockClear();
+-  });
++  };
+ 
+   afterEach(() => {
+     card.remove();
+     vi.resetAllMocks();
+   });
+ 
++  it("does not format a missing last use as the Unix epoch", async () => {
++    await mountCard(null);
++    const dates = vi.mocked(relativeTime).mock.calls.map(([date]) => date);
++    expect(dates).toContainEqual(new Date(credential.created_at * 1000));
++    expect(dates).not.toContainEqual(new Date(0));
++  });
++
++  it("formats the last sign-in time in seconds", async () => {
++    await mountCard();
++    const dates = vi.mocked(relativeTime).mock.calls.map(([date]) => date);
++    expect(dates).toContainEqual(new Date(credential.last_used_at * 1000));
++  });
++
+   it("does not start a registration when naming is canceled", async () => {
++    await mountCard();
+     vi.mocked(showPromptDialog).mockResolvedValue(null);
+ 
+     card.shadowRoot!.querySelector<HTMLElement>("ha-button")!.click();
+@@ -101,6 +118,7 @@ describe("passkey management", () => {
+   });
+ 
+   it("registers once using Core's options and refreshes the current user", async () => {
++    await mountCard();
+     const refresh = vi.fn();
+     card.addEventListener("hass-refresh-current-user", refresh);
+     const button = card.shadowRoot!.querySelector<HTMLElement>("ha-button")!;
+@@ -118,6 +136,7 @@ describe("passkey management", () => {
+   });
+ 
+   it("refreshes account and session state after deleting a passkey", async () => {
++    await mountCard();
+     const refresh = vi.fn();
+     const refreshTokens = vi.fn();
+     card.addEventListener("hass-refresh-current-user", refresh);
+@@ -133,6 +152,7 @@ describe("passkey management", () => {
+   });
+ 
+   it("retains credentials and reports Core's last-login-method refusal", async () => {
++    await mountCard();
+     const refresh = vi.fn();
+     card.addEventListener("hass-refresh-current-user", refresh);
+     callWS.mockRejectedValueOnce({
