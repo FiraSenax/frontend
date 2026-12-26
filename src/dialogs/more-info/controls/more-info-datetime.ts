@@ -14,13 +14,10 @@ import {
   configContext,
   internationalizationContext,
 } from "../../../data/context";
-import {
-  setDateTimeValue,
-  setInitialDateTimeValue,
-} from "../../../data/datetime";
+import { setDateTimeFromInputs } from "../../../data/datetime";
 import { UNAVAILABLE, UNKNOWN } from "../../../data/entity/entity";
 import type { FrontendLocaleData } from "../../../data/translation";
-import type { HomeAssistantApi, ValueChangedEvent } from "../../../types";
+import type { HomeAssistantApi } from "../../../types";
 
 @customElement("more-info-datetime")
 class MoreInfoDatetime extends LitElement {
@@ -69,13 +66,13 @@ class MoreInfoDatetime extends LitElement {
     return html`<ha-date-input
         .locale=${this._locale}
         .value=${date}
-        @value-changed=${this._dateChanged}
+        @value-changed=${this._valueChanged}
       >
       </ha-date-input>
       <ha-time-input
         .value=${time}
         .locale=${this._locale}
-        @value-changed=${this._timeChanged}
+        @value-changed=${this._valueChanged}
         @click=${this._stopEventPropagation}
       ></ha-time-input>`;
   }
@@ -84,49 +81,17 @@ class MoreInfoDatetime extends LitElement {
     ev.stopPropagation();
   }
 
-  private _timeChanged(ev: ValueChangedEvent<string>): void {
-    if (ev.detail.value) {
-      if (this.stateObj!.state === UNKNOWN) {
-        this._setInitialValue();
-        return;
-      }
-      const dateObj = toZonedDate(this.stateObj!.state, this._timeZone);
-      const newTime = ev.detail.value.split(":").map(Number);
-      dateObj.setHours(newTime[0], newTime[1], newTime[2]);
-
-      setDateTimeValue(
-        this._api.callService,
-        this.stateObj!.entity_id,
-        dateObj
-      );
+  private _valueChanged(): void {
+    const entity = this.stateObj;
+    if (!entity) {
+      return;
     }
-  }
-
-  private _dateChanged(ev: ValueChangedEvent<string>): void {
-    if (ev.detail.value) {
-      if (this.stateObj!.state === UNKNOWN) {
-        this._setInitialValue();
-        return;
-      }
-      const dateObj = toZonedDate(this.stateObj!.state, this._timeZone);
-      const newDate = ev.detail.value.split("-").map(Number);
-      dateObj.setFullYear(newDate[0], newDate[1] - 1, newDate[2]);
-
-      setDateTimeValue(
-        this._api.callService,
-        this.stateObj!.entity_id,
-        dateObj
-      );
-    }
-  }
-
-  private _setInitialValue(): void {
-    setInitialDateTimeValue(
+    setDateTimeFromInputs(
       this._api.callService,
-      this.stateObj!.entity_id,
+      entity,
+      this._timeZone,
       this._dateInput?.value,
-      this._timeInput?.value,
-      this._timeZone
+      this._timeInput?.value
     );
   }
 

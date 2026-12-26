@@ -25,14 +25,15 @@ const ENTITY_ID = "datetime.next_session";
 const mount = async (
   tag: "hui-datetime-entity-row" | "more-info-datetime",
   state: string,
-  timeZone = TimeZone.local
+  timeZone = TimeZone.local,
+  serverTimeZone = "America/New_York"
 ) => {
   const callService = vi.fn();
   const stateObj = createMockEntityState(ENTITY_ID, state);
   const mockHass = createMockHass();
   const hass = {
     ...mockHass,
-    config: { ...mockHass.config, time_zone: "America/New_York" },
+    config: { ...mockHass.config, time_zone: serverTimeZone },
     locale: { ...mockHass.locale, time_zone: timeZone },
     formatEntityName: () => "Next session",
     callService,
@@ -137,6 +138,36 @@ describe.each(["hui-datetime-entity-row", "more-info-datetime"] as const)(
       const time = await mount(tag, state, TimeZone.server);
       time.setTime("18:30:00");
       expect(time.sent()).toEqual(["2026-12-23T23:30:00.000Z"]);
+    });
+
+    it("ignores a repeated browser hour when it is unique on the server", async () => {
+      vi.stubEnv("TZ", "Europe/Berlin");
+      try {
+        // At the end of DST, Berlin repeats 02:30 but London repeats 01:30.
+        const london = (value: string) =>
+          mount(tag, value, TimeZone.server, "Europe/London");
+        const expected = ["2026-10-25T02:30:00.000Z"];
+        const time = await london("2026-10-25T02:10:00Z");
+        time.setTime("02:30:00");
+        expect(time.sent()).toEqual(expected);
+
+        const date = await london("2026-10-26T02:30:00Z");
+        date.setDate("2026-10-25");
+        expect(date.sent()).toEqual(expected);
+
+        const initial = await london("unknown");
+        initial.setDate("2026-10-25");
+        initial.setTime("02:30:00");
+        expect(initial.sent()).toEqual(expected);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it("keeps the original offset when editing a repeated server hour", async () => {
+      const row = await mount(tag, "2026-11-01T06:10:00Z", TimeZone.server);
+      row.setTime("01:11:00");
+      expect(row.sent()).toEqual(["2026-11-01T06:11:00.000Z"]);
     });
 
     it("sends an unknown datetime in the server time zone when the profile uses it", async () => {

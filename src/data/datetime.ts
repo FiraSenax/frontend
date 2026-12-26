@@ -1,5 +1,13 @@
+import { TZDate } from "@date-fns/tz";
+import type { HassEntityState } from "home-assistant-js-websocket";
+import {
+  fromEpochMilliseconds,
+  toZonedDateTimeISO,
+} from "temporal-polyfill/fns/Instant";
+import { fromFields, withFields } from "temporal-polyfill/fns/ZonedDateTime";
 import { toZonedDate } from "../common/datetime/to-zoned-date";
 import type { HomeAssistantApi } from "../types";
+import { UNAVAILABLE, UNKNOWN } from "./entity/entity";
 
 export const setDateTimeValue = (
   callService: HomeAssistantApi["callService"],
@@ -12,25 +20,41 @@ export const setDateTimeValue = (
     datetime: new Date(datetime.getTime()).toISOString(),
   });
 
-/**
- * Set a datetime that has no value yet. There is no current value to take the
- * missing part from, so nothing is sent until both date and time are filled in.
- */
-export const setInitialDateTimeValue = (
+export const setDateTimeFromInputs = (
   callService: HomeAssistantApi["callService"],
-  entityId: string,
+  entity: HassEntityState,
+  timeZone: string,
   date?: string,
-  time?: string,
-  timeZone?: string
+  time?: string
 ) => {
-  if (!date || !time) {
+  if (!date || !time || entity.state === UNAVAILABLE) {
     return;
   }
+  const initial = entity.state === UNKNOWN;
+  const current = toZonedDate(initial ? date : entity.state, timeZone);
+  // Match the display fallback on browsers without longOffset support.
+  if (!(current instanceof TZDate)) {
+    return setDateTimeValue(
+      callService,
+      entity.entity_id,
+      new Date(`${date}T${time}`)
+    );
+  }
+
+  // TZDate setters pass through the browser's clock, which can repeat or
+  // skip a different hour than the profile time zone.
   const [year, month, day] = date.split("-").map(Number);
-  const [hours, minutes, seconds] = time.split(":").map(Number);
-  // Only used for its time zone, the date and time are set below
-  const datetime = toZonedDate(date, timeZone);
-  datetime.setFullYear(year, month - 1, day);
-  datetime.setHours(hours, minutes, seconds, 0);
-  setDateTimeValue(callService, entityId, datetime);
+  const [hour, minute, second = 0] = time.split(":").map(Number);
+  const fields = { year, month, day, hour, minute, second };
+  const value = initial
+    ? fromFields({ ...fields, timeZone })
+    : withFields(
+        toZonedDateTimeISO(fromEpochMilliseconds(current.getTime()), timeZone),
+        fields
+      );
+  return setDateTimeValue(
+    callService,
+    entity.entity_id,
+    new Date(value.epochMilliseconds)
+  );
 };
