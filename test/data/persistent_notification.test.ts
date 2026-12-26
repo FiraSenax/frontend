@@ -56,5 +56,8 @@ describe("subscribeNotifications", () => {
     // After a reconnect: "a" was dismissed while disconnected
     send({ type: "current", notifications: { b: notification("b") } });
     expect(ids()).toEqual(["b"]);
+
+    send({ type: "current", notifications: {} });
+    expect(ids()).toEqual([]);
   });
 });
